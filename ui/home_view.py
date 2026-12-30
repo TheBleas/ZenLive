@@ -8,16 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 import customtkinter as ctk
 
-from assets.logo_assets import get_platform_wordmark
 from core.display import get_window_scaling_factor
 from core.i18n import t
 from core.models import ChannelInfo, LinkedAccount, PlatformMeta
 from themes.theme_manager import ThemeManager, ThemePalette
 from ui.widgets import (
     FONT_FAMILY,
-    apply_hover_border,
     bind_clickable_tree,
-    refresh_hover_border,
 )
 
 if TYPE_CHECKING:
@@ -27,7 +24,7 @@ __all__ = ["HomeView"]
 
 
 class _PlatformHeroCard(ctk.CTkFrame):
-    """Ortalanmış resmi logo, başlık ve yumuşak köşeli tema uyumlu CTA düğmeli platform kartı."""
+    """Ortalanmış platform adı ve canlı kanal özeti gösteren tema uyumlu kart."""
 
     def __init__(
         self,
@@ -51,26 +48,31 @@ class _PlatformHeroCard(ctk.CTkFrame):
         self._linked_account: LinkedAccount | None = None
         self._live_count: int = 0
         self._total_count: int = 0
-        self._wordmark_h: int = 60
+        self._title_size: int = 48
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=24, pady=22)
+        body.grid_rowconfigure((0, 2), weight=1)
+        body.grid_rowconfigure(1, weight=0)
+        body.grid_columnconfigure(0, weight=1)
 
         center_box = ctk.CTkFrame(body, fg_color="transparent")
-        center_box.pack(fill="both", expand=True)
+        center_box.grid(row=1, column=0, sticky="ew")
 
         self.logo_lbl = ctk.CTkLabel(
             center_box,
-            text="",
-            image=get_platform_wordmark(meta.id, height=self._wordmark_h),
+            text=meta.display_name,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=self._title_size, weight="bold"),
+            anchor="center",
+            justify="center",
         )
-        self.logo_lbl.pack(expand=True, pady=(12, 8))
+        self.logo_lbl.pack(fill="x", pady=(0, 22))
 
         self.meta_box = ctk.CTkFrame(center_box, fg_color="transparent")
-        self.meta_box.pack(fill="x", pady=(0, 12))
+        self.meta_box.pack(fill="x")
 
         self.live_pill = ctk.CTkFrame(self.meta_box, corner_radius=12, border_width=1)
-        self.live_pill.pack(pady=(0, 6))
+        self.live_pill.pack(pady=(0, 8))
 
         live_inner = ctk.CTkFrame(self.live_pill, fg_color="transparent")
         live_inner.pack(padx=12, pady=4)
@@ -96,38 +98,26 @@ class _PlatformHeroCard(ctk.CTkFrame):
         )
         self.account_lbl.pack()
 
-        self.open_btn = ctk.CTkButton(
-            body,
-            text=meta.display_name,
-            height=44,
-            corner_radius=14,
-            border_width=0,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
-            command=lambda: self._on_open(self.meta.id),
-        )
-        self.open_btn.pack(fill="x")
-        apply_hover_border(self.open_btn, self.theme_manager)
-
         bind_clickable_tree(
             self,
             on_click=lambda: self._on_open(self.meta.id),
             on_enter=self._on_enter,
             on_leave=self._on_leave,
-            exclude=(self.open_btn,),
         )
 
     def set_card_size(self, width: int, height: int) -> None:
         w = max(240, int(width))
         h = max(230, int(height))
-        wm_h = 46 if w < 300 or h < 270 else 60
+        title_size = 38 if (w < 300 or h < 270) else 48
         try:
             self.configure(width=w, height=h)
         except Exception:
             pass
-        if wm_h != self._wordmark_h:
-            self._wordmark_h = wm_h
-            if hasattr(self, "_palette"):
-                self.apply_theme(self._palette)
+        if title_size != self._title_size:
+            self._title_size = title_size
+            self.logo_lbl.configure(
+                font=ctk.CTkFont(family=FONT_FAMILY, size=self._title_size, weight="bold")
+            )
 
     def _on_enter(self) -> None:
         self._hovered = True
@@ -169,10 +159,8 @@ class _PlatformHeroCard(ctk.CTkFrame):
             fg_color=palette.card_hover if self._hovered else palette.card,
             border_color=palette.border_focus if self._hovered else palette.border,
         )
-        wm_color = "#16A34A" if (self.meta.id == "kick" and palette.is_light) else None
-        self.logo_lbl.configure(
-            image=get_platform_wordmark(self.meta.id, height=self._wordmark_h, color=wm_color)
-        )
+        title_col = "#16A34A" if (self.meta.id == "kick" and palette.is_light) else (self.meta.accent_color or palette.text_primary)
+        self.logo_lbl.configure(text_color=title_col)
         self.live_pill.configure(fg_color=palette.surface, border_color=palette.border)
         if self._live_count > 0:
             dot_col = "#16A34A" if (self.meta.id == "kick" and palette.is_light) else self.meta.accent_color
@@ -185,12 +173,6 @@ class _PlatformHeroCard(ctk.CTkFrame):
         self.account_lbl.configure(
             text_color=palette.text_secondary if has_meta else palette.text_muted
         )
-        self.open_btn.configure(
-            fg_color=palette.accent,
-            hover_color=palette.accent_hover,
-            text_color=palette.accent_fg,
-        )
-        refresh_hover_border(self.open_btn, palette)
 
 
 class HomeView(ctk.CTkFrame):

@@ -11,6 +11,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg)](#installation)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/keremekici)
 
 **[Download `ZenLive_Setup.exe` (Windows Installer)](https://github.com/TheBleas/ZenLive/releases/latest)**
 
@@ -197,6 +198,10 @@ Get-FileHash .\ZenLive_Setup.exe -Algorithm SHA256
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local test setup and contribution guidelines.
+
+## Support
+
+ZenLive is free and open source. If you find it useful and want to support ongoing development voluntarily, you can buy the author a coffee on [Buy Me a Coffee](https://buymeacoffee.com/keremekici).
 
 ## License
 
