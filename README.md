@@ -34,11 +34,23 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
 ## Features
 
 - **Video Engine and GPU Shaders:** Powered by `python-mpv` (`vo=gpu-next`, `hwdec=auto-safe`) with selectable scalers (`ewa_lanczossharp`, `ewa_lanczos`, `spline36`, `bilinear`), optional upscaling profiles (`FSRCNNX`, `ArtCNN`, `CAS`), playback speed control, and volume boost up to 200%.
-- **Stream and VOD Playback:** Live playback, VOD browsing with automatic resume positions, live DVR seek support, 30-second clip saving (`.mp4`), and window screenshots (`.png`).
+- **Stream and Instant VOD Seeking:** Live playback, VOD browsing with automatic resume positions, fast forward/backward VOD seeking without buffering waits (backed by a 6-segment parallel prefetch proxy), live DVR seek support, 30-second clip saving (`.mp4`), and window screenshots (`.png`).
 - **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll.
 - **Offline Channel Mode:** Opening VODs for an offline channel shows the VOD grid alongside that channel's live chat.
 - **Themes and Languages:** Five themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Soft Light`, `Cyber Slate`) and ten interface languages with live switching.
 - **Local Workspace and Encrypted Token Storage:** Account state and preferences stay local in SQLite, with OAuth and session tokens encrypted via Windows DPAPI (`CryptProtectData`).
+
+### Configurable Settings and Toggles
+
+- **Playback and Display (`Settings > General`):** Default stream quality, GPU scaler algorithm, max volume boost (`100%`–`200%`), monitor resolution (`1080p` / `1440p` / `4K`), panel type (`IPS/VA/TN` / `OLED`), and AI upscaling shader profiles (`Off`, `CfL + CAS`, `FSRCNNX`, `ArtCNN`).
+- **App Behavior Toggles (`Settings > General` & `Notifications`):**
+  - **Auto-reconnect** on dropped streams
+  - **Desktop live notifications** (global toggle plus per-channel switches in the **Notifications** tab)
+  - **Reopen last channel** on startup
+  - **Minimize to system tray** when closing the window
+  - **Keep background tabs playing** when switching between open stream tabs
+  - **Show/hide chat message input** box
+- **In-Player Quick Menu (Gear Icon):** Switch quality, playback speed (`1.0x`–`2.0x`), GPU scaler, upscaling profile, live chat panel visibility, chat input toggle, chat font size, auto or manual chat delay (`0`–`60s`), and `mpv` video stats overlay.
 
 ## Installation
 
