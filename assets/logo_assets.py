@@ -613,15 +613,12 @@ def _render_platform_pil(
             radius=int(ss * 0.28),
             fill=purple,
         )
-        # Original negative-space geometric broadcast "T" + signal dot
+        # Original negative-space geometric "T" monogram
         mask = Image.new("L", (ss, ss), 255)
         m_draw = ImageDraw.Draw(mask)
-        sw = max(5, int(round(ss * 0.12)))
-        _draw_capsule_polyline(m_draw, [_p(27, 34), _p(67, 34)], 0, sw)
-        _draw_capsule_polyline(m_draw, [_p(47, 34), _p(47, 73)], 0, sw)
-        dot_r = ss * 0.068
-        dx, dy = _p(73, 27)
-        m_draw.ellipse((dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r), fill=0)
+        sw = max(5, int(round(ss * 0.125)))
+        _draw_capsule_polyline(m_draw, [_p(29, 29), _p(71, 29)], 0, sw)
+        _draw_capsule_polyline(m_draw, [_p(50, 29), _p(50, 73)], 0, sw)
         canvas.putalpha(ImageChops.multiply(canvas.getchannel("A"), mask))
 
     elif platform_norm == "kick":
