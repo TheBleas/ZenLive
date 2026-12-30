@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import os
 import sys
+import time
 import tkinter as tk
 from collections.abc import Iterator
 from pathlib import Path
@@ -81,6 +83,7 @@ def _suppress_tk_focus_stealing() -> Iterator[None]:
         return
 
     orig_tk_init = tk.Tk.__init__
+    orig_tk_destroy = tk.Tk.destroy
     orig_top_init = tk.Toplevel.__init__
     orig_deiconify = tk.Wm.deiconify
     orig_attrs = tk.Wm.attributes
@@ -94,12 +97,29 @@ def _suppress_tk_focus_stealing() -> Iterator[None]:
         return orig_attrs(self, *args, **kwargs)
 
     def _safe_tk_init(self: tk.Tk, *args: object, **kwargs: object) -> None:
-        orig_tk_init(self, *args, **kwargs)
+        gc.collect()
+        for attempt in range(3):
+            try:
+                orig_tk_init(self, *args, **kwargs)
+                break
+            except tk.TclError as exc:
+                msg = str(exc)
+                if attempt < 2 and ("init.tcl" in msg or "tcl_findLibrary" in msg):
+                    gc.collect()
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                raise
         try:
             orig_attrs(self, "-alpha", 0.0)
         except Exception:
             pass
         _make_win_noactivate(self)
+
+    def _safe_tk_destroy(self: tk.Tk) -> None:
+        try:
+            orig_tk_destroy(self)
+        finally:
+            gc.collect()
 
     def _safe_top_init(self: tk.Toplevel, *args: object, **kwargs: object) -> None:
         orig_top_init(self, *args, **kwargs)
@@ -118,6 +138,7 @@ def _suppress_tk_focus_stealing() -> Iterator[None]:
 
     tk.Wm.attributes = _safe_attributes  # type: ignore[method-assign]
     tk.Tk.__init__ = _safe_tk_init  # type: ignore[method-assign]
+    tk.Tk.destroy = _safe_tk_destroy  # type: ignore[method-assign]
     tk.Toplevel.__init__ = _safe_top_init  # type: ignore[method-assign]
     tk.Wm.deiconify = _safe_deiconify  # type: ignore[method-assign]
     tk.Misc.focus_force = lambda _self: None  # type: ignore[method-assign]
@@ -129,6 +150,7 @@ def _suppress_tk_focus_stealing() -> Iterator[None]:
     finally:
         tk.Wm.attributes = orig_attrs  # type: ignore[method-assign]
         tk.Tk.__init__ = orig_tk_init  # type: ignore[method-assign]
+        tk.Tk.destroy = orig_tk_destroy  # type: ignore[method-assign]
         tk.Toplevel.__init__ = orig_top_init  # type: ignore[method-assign]
         tk.Wm.deiconify = orig_deiconify  # type: ignore[method-assign]
         tk.Misc.focus_force = orig_focus_force  # type: ignore[method-assign]
