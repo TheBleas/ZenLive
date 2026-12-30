@@ -1,5 +1,5 @@
-; ZenLive Windows Kurulum Betiği (Inno Setup 6)
-; Derleme öncesi release_build\dist\ZenLive\ZenLive.exe ve release_build\streamlink\ hazırlanmış olmalıdır.
+; ZenLive Windows Installer Script (Inno Setup 6)
+; release_build\dist\ZenLive\ZenLive.exe and release_build\streamlink\ must be prepared before compiling.
 
 #define MyAppName "ZenLive"
 #define MyAppVersion "1.0.1"
@@ -16,7 +16,7 @@ VersionInfoVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
-VersionInfoDescription={#MyAppName} Kurulum Programi
+VersionInfoDescription={#MyAppName} Setup
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -40,8 +40,8 @@ SignedUninstaller=yes
 #endif
 
 [Languages]
-Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

@@ -114,8 +114,8 @@ def test_public_repo_hygiene_no_machine_paths_trademarks_or_shell_true() -> None
         root / "README.md",
         root / "ZenLive.spec",
         root / "ZenLive.bat",
-        root / "exe_olustur.bat",
-        root / "setup_olustur.bat",
+        root / "build_exe.bat",
+        root / "build_installer.bat",
     ]
     self_path = Path(__file__).resolve()
     forbidden_paths = tuple(

@@ -1,34 +1,34 @@
-# ZenLive — Temel Python Bağımlılıkları
-# Kurulum: pip install -r requirements.txt
+# ZenLive — Core Python Dependencies
+# Install: pip install -r requirements.txt
 
 customtkinter>=5.2.0
 python-mpv>=1.0.5
 Pillow>=10.0.0
-# HTTP/2 bağlantıları ve kalıcı bağlantı havuzu ile ağ istekleri:
+# HTTP/2 transport and persistent connection pooling:
 httpx[http2]>=0.27.0
-# Rust tabanlı hızlı JSON ayrıştırma ve serileştirme:
+# Fast JSON parsing and serialization:
 orjson>=3.10.0
-# Sistem tepsisi (System Tray) ikonu ve menüsü:
+# System tray icon and menu:
 pystray>=0.19.5
-# Birim testlerini çalıştırmak için:
+# To run the test suite:
 # pytest>=8.0.0
 
 # ---------------------------------------------------------------------------
-# Önerilen / İsteğe Bağlı Python Paketleri
+# Recommended / Optional Python Packages
 # ---------------------------------------------------------------------------
-# Kick API'nin Cloudflare TLS parmak izi korumasını aşmak için önerilir
-# (kurulu değilse ZenLive otomatik olarak urllib ve curl.exe yedeğine geçer):
+# Recommended for Kick HTTP requests when browser-grade TLS fingerprinting helps
+# (when omitted, ZenLive falls back to urllib and curl.exe automatically):
 curl_cffi>=0.7.0
 #
-# Tek dosya Windows yürütülebilir paketi (ZenLive.exe) derlemek için:
+# Required only when packaging ZenLive into a Windows executable:
 # pyinstaller>=6.0.0
 
 # ---------------------------------------------------------------------------
-# Harici Sistem Gereksinimleri (pip ile kurulmaz)
+# External System Dependencies (not installed via pip)
 # ---------------------------------------------------------------------------
-# 1. streamlink CLI (canlı yayın ve Twitch VOD çözümleme):
+# 1. streamlink CLI (resolves live stream and Twitch VOD playlists):
 #    winget install Streamlink.Streamlink
-#    (veya taşınabilir streamlink.exe dosyasını proje klasörüne koyun)
+#    (or place a portable streamlink.exe in the project folder)
 #
-# 2. libmpv-2.dll (proje kök dizininde bulunmalıdır):
+# 2. libmpv-2.dll (required in the repository root when running from source):
 #    https://sourceforge.net/projects/mpv-player-windows/files/libmpv/

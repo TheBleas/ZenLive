@@ -17,7 +17,7 @@ VSVersionInfo(
           "040904B0",
           [
             StringStruct("CompanyName", "ZenLive"),
-            StringStruct("FileDescription", "ZenLive - Canlı Yayın ve Video Oynatıcı"),
+            StringStruct("FileDescription", "ZenLive - Live Stream and Video Player"),
             StringStruct("FileVersion", "1.0.1.0"),
             StringStruct("InternalName", "ZenLive"),
             StringStruct("OriginalFilename", "ZenLive.exe"),

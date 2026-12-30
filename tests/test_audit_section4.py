@@ -313,10 +313,10 @@ def test_packaging_uses_onedir_consistently() -> None:
     iss_src = (root / "installer" / "ZenLive.iss").read_text(encoding="utf-8")
     assert r'Source: "..\release_build\dist\ZenLive\*"; DestDir: "{app}"' in iss_src
 
-    setup_bat = (root / "setup_olustur.bat").read_text(encoding="utf-8")
+    setup_bat = (root / "build_installer.bat").read_text(encoding="utf-8")
     assert r"release_build\dist\ZenLive\ZenLive.exe" in setup_bat
 
-    exe_bat = (root / "exe_olustur.bat").read_text(encoding="utf-8")
+    exe_bat = (root / "build_exe.bat").read_text(encoding="utf-8")
     assert r"dist\ZenLive\ZenLive.exe" in exe_bat
 
 

@@ -50,8 +50,8 @@ def test_version_info_spec_installer_and_sha256_generator(tmp_path: Path) -> Non
     manifest = write_sha256_manifest([sample], tmp_path / "SHA256SUMS.txt")
     assert manifest.read_text(encoding="utf-8") == f"{expected_sha}  ZenLive_Setup.exe\n"
 
-    setup_bat = (root / "setup_olustur.bat").read_text(encoding="utf-8")
-    exe_bat = (root / "exe_olustur.bat").read_text(encoding="utf-8")
+    setup_bat = (root / "build_installer.bat").read_text(encoding="utf-8")
+    exe_bat = (root / "build_exe.bat").read_text(encoding="utf-8")
     assert "release_checksums.py" in setup_bat
     assert "SHA256SUMS.txt" in setup_bat
     assert "release_checksums.py" in exe_bat
@@ -63,7 +63,7 @@ def test_env_example_documents_localappdata_path_for_packaged_builds() -> None:
     env_example = (root / ".env.example").read_text(encoding="utf-8")
 
     assert r"%LOCALAPPDATA%\ZenLive\.env" in env_example
-    assert "OKUNMAZ" in env_example
+    assert "NOT read" in env_example
 
     for raw_line in env_example.splitlines():
         line = raw_line.strip()

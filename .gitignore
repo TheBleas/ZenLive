@@ -1,17 +1,17 @@
-# Ortam değişkenleri ve gizli anahtarlar
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
 
-# Yerel veritabanı ve günlükler
+# Local database and logs
 zenlive.db*
 *.log
 mpv_log.txt*
 
-# Kullanıcı profil fotoğrafları
+# User profile avatars
 avatars/
 
-# Derleme ve dağıtım çıktıları
+# Build and release artifacts
 build/
 build_stage/
 dist/
@@ -19,7 +19,7 @@ release/
 release_build/
 *.egg-info/
 
-# Python önbellekleri
+# Python caches and tooling
 __pycache__/
 *.py[cod]
 *$py.class
@@ -27,9 +27,9 @@ __pycache__/
 .agents/
 shader_cache/
 
-# Sanal ortamlar
+# Virtual environments
 .venv/
 venv/
 
-# İkili kütüphaneler
+# Native binaries
 libmpv*.dll

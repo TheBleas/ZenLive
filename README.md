@@ -62,7 +62,7 @@ You can also connect a read/sync follow list or optional session token in **Sett
 
 ## Building the Windows Executable and Installer
 
-Ensure `libmpv-2.dll` is present in the repository root, then run PyInstaller:
+Ensure `libmpv-2.dll` is present in the repository root, then run `build_exe.bat` (or PyInstaller directly):
 
 ```powershell
 pip install pyinstaller
@@ -72,7 +72,7 @@ pyinstaller ZenLive.spec
 To build a full Windows installer (`release\ZenLive_Setup.exe` + `release\SHA256SUMS.txt`) with bundled portable Streamlink and `libmpv-2.dll` (requires **Inno Setup 6** and **Streamlink** installed locally):
 
 ```powershell
-setup_olustur.bat
+build_installer.bat
 ```
 
 ### SmartScreen and Checksum Verification
