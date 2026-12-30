@@ -40,6 +40,13 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
 - **Themes and Languages:** Five themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Soft Light`, `Cyber Slate`) and ten interface languages with live switching.
 - **Local Workspace and Encrypted Token Storage:** Account state and preferences stay local in SQLite, with OAuth and session tokens encrypted via Windows DPAPI (`CryptProtectData`).
 
+### GPU Scalers (Best Quality to Lightest)
+
+1. **`ewa_lanczossharp`** (Highest quality): Sharpest edges and clearest detail for text and game HUDs, with the highest GPU load.
+2. **`ewa_lanczos`**: Near-identical clarity with slightly softer edges and less ringing.
+3. **`spline36`**: Balanced sharpness with lower GPU usage.
+4. **`bilinear`** (Lightest): Lowest GPU load, suited for low-power or integrated GPUs.
+
 ### Configurable Settings and Toggles
 
 - **Playback and Display (`Settings > General`):** Default stream quality, GPU scaler algorithm, max volume boost (`100%`–`200%`), monitor resolution (`1080p` / `1440p` / `4K`), panel type (`IPS/VA/TN` / `OLED`), and AI upscaling shader profiles (`Off`, `CfL + CAS`, `FSRCNNX`, `ArtCNN`).
