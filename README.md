@@ -34,9 +34,10 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
 ## Features
 
 - **Video Engine and GPU Shaders:** Powered by `python-mpv` (`vo=gpu-next`, `hwdec=auto-safe`) with selectable scalers (`ewa_lanczossharp`, `ewa_lanczos`, `spline36`, `bilinear`), optional upscaling profiles (`FSRCNNX`, `ArtCNN`, `CAS`), playback speed control, and volume boost up to 200%.
-- **Full OLED and QD-OLED Support:** Ships with a true `#000000` **OLED Black** theme across all panels and the Windows 11 title bar, plus a dedicated **OLED / QD-OLED** panel mode in **Settings > General** that tunes `libmpv` with 3-iteration near-black debanding, lower film grain (`16`), `error-diffusion` dithering for dark gradients, and gentler CAS sharpening to prevent halos alongside OLED-tuned AI upscaling recommendations.
+- **Full OLED and QD-OLED Support:** Ships with a true `#000000` **OLED Black** theme across all panels and the Windows 11 title bar, plus a dedicated **OLED / QD-OLED** panel mode in **Settings > General** that tunes `libmpv` with 3-iteration near-black debanding, lower film grain (`16`), `error-diffusion` dithering for dark gradients, and gentler CAS sharpening to prevent halos alongside OLED-tuned AI upscaling recommendations. In **Fullscreen** (`F` / `F11`) and **Theater Mode** (`T`), the chat panel can be hidden and player controls auto-hide so virtually no static UI elements remain on screen during long viewing sessions.
 - **Stream and Instant VOD Seeking:** Live playback, VOD browsing with automatic resume positions, fast forward/backward VOD seeking without buffering waits (backed by a 6-segment parallel prefetch proxy), live DVR seek support, 30-second clip saving (`.mp4`), and window screenshots (`.png`).
-- **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll.
+- **Instant Multi-Tab Stream Switching:** Enabling **Keep background tabs playing** in **Settings > General** keeps open stream tabs active in the background so you can switch between streams immediately without loading waits. Background tabs are muted automatically so only the active stream outputs audio.
+- **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll. The chat panel can be closed or hidden completely (`C` shortcut, player toolbar, or in-player gear menu).
 - **Offline Channel Mode:** Opening VODs for an offline channel shows the VOD grid alongside that channel's live chat.
 - **Themes and Languages:** Five themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Soft Light`, `Cyber Slate`) and ten interface languages with live switching.
 - **Local Workspace and Encrypted Token Storage:** Account state and preferences stay local in SQLite, with OAuth and session tokens encrypted via Windows DPAPI (`CryptProtectData`).
@@ -56,7 +57,7 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
   - **Desktop live notifications** (global toggle plus per-channel switches in the **Notifications** tab)
   - **Reopen last channel** on startup
   - **Minimize to system tray** when closing the window
-  - **Keep background tabs playing** when switching between open stream tabs
+  - **Keep background tabs playing** so open stream tabs stay live for instant switching with no wait time while background tabs are muted automatically (only the active stream plays audio)
   - **Show/hide chat message input** box
 - **In-Player Quick Menu (Gear Icon):** Switch quality, playback speed (`1.0x`–`2.0x`), GPU scaler, upscaling profile, live chat panel visibility, chat input toggle, chat font size, auto or manual chat delay (`0`–`60s`), and `mpv` video stats overlay.
 
