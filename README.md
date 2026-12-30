@@ -34,6 +34,7 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
 ## Features
 
 - **Video Engine and GPU Shaders:** Powered by `python-mpv` (`vo=gpu-next`, `hwdec=auto-safe`) with selectable scalers (`ewa_lanczossharp`, `ewa_lanczos`, `spline36`, `bilinear`), optional upscaling profiles (`FSRCNNX`, `ArtCNN`, `CAS`), playback speed control, and volume boost up to 200%.
+- **Full OLED and QD-OLED Support:** Ships with a true `#000000` **OLED Black** theme across all panels and the Windows 11 title bar, plus a dedicated **OLED / QD-OLED** panel mode in **Settings > General** that tunes `libmpv` with 3-iteration near-black debanding, lower film grain (`16`), `error-diffusion` dithering for dark gradients, and gentler CAS sharpening to prevent halos alongside OLED-tuned AI upscaling recommendations.
 - **Stream and Instant VOD Seeking:** Live playback, VOD browsing with automatic resume positions, fast forward/backward VOD seeking without buffering waits (backed by a 6-segment parallel prefetch proxy), live DVR seek support, 30-second clip saving (`.mp4`), and window screenshots (`.png`).
 - **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll.
 - **Offline Channel Mode:** Opening VODs for an offline channel shows the VOD grid alongside that channel's live chat.
