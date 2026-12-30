@@ -1,31 +1,64 @@
+<div align="center">
+
+<img src="assets/zenlive_logo.png" width="84" alt="ZenLive logo" />
+
 # ZenLive
 
-ZenLive is a desktop live-stream and VOD player for Windows. It plays Twitch and Kick broadcasts through an embedded `libmpv` video surface (`vo=gpu-next`), supports real-time GLSL upscaling shaders, and includes a built-in chat panel.
+**Desktop live-stream and VOD player for Windows with `libmpv`, GPU shaders, and integrated chat.**
+
+[![CI](https://github.com/TheBleas/ZenLive/actions/workflows/ci.yml/badge.svg)](https://github.com/TheBleas/ZenLive/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/TheBleas/ZenLive)](https://github.com/TheBleas/ZenLive/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4.svg)](#installation)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
+
+**[Download `ZenLive_Setup.exe` (Windows Installer)](https://github.com/TheBleas/ZenLive/releases/latest)**
+
+</div>
+
+ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface (`vo=gpu-next`), supports real-time GLSL upscaling shaders, and includes a built-in chat panel without browser memory overhead.
+
+## Screenshots
+
+| Player, Polls & Chat Composer | Platform Home (OLED Black) |
+| :---: | :---: |
+| ![ZenLive Player and Chat](docs/screenshots/player_chat.png) | ![ZenLive Home](docs/screenshots/home_oled.png) |
+
+<details>
+<summary>Settings & Live Theme Selector (Zen Dark)</summary>
+
+![ZenLive Themes Settings](docs/screenshots/settings_themes.png)
+
+</details>
 
 ## Features
 
 - **Video Engine and GPU Shaders:** Powered by `python-mpv` (`vo=gpu-next`, `hwdec=auto-safe`) with selectable scalers (`ewa_lanczossharp`, `ewa_lanczos`, `spline36`, `bilinear`), optional upscaling profiles (`FSRCNNX`, `ArtCNN`, `CAS`), playback speed control, and volume boost up to 200%.
-- **Stream and VOD Playback:** Live playback, VOD browsing with automatic resume positions, live DVR seek support, instant 30-second clip saving (`.mp4`), and scaled window screenshots (`.png`).
-- **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel/global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll.
-- **Offline Channel Mode:** Opening VODs for an offline channel displays the VOD list alongside that channel's live chat.
-- **Themes and Languages:** Five built-in themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Soft Light`, `Cyber Slate`) and ten interface languages with live switching.
-- **Local Workspace and Encrypted Token Storage:** Account state and preferences are stored locally in SQLite, with OAuth/session tokens encrypted using Windows DPAPI (`CryptProtectData`).
+- **Stream and VOD Playback:** Live playback, VOD browsing with automatic resume positions, live DVR seek support, 30-second clip saving (`.mp4`), and window screenshots (`.png`).
+- **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll.
+- **Offline Channel Mode:** Opening VODs for an offline channel shows the VOD grid alongside that channel's live chat.
+- **Themes and Languages:** Five themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Soft Light`, `Cyber Slate`) and ten interface languages with live switching.
+- **Local Workspace and Encrypted Token Storage:** Account state and preferences stay local in SQLite, with OAuth and session tokens encrypted via Windows DPAPI (`CryptProtectData`).
 
-## Requirements (Running from Source)
+## Installation
 
-1. **Python 3.10+** (Windows 10/11 64-bit)
-2. **`libmpv-2.dll`:** Download a Windows `libmpv` build (such as the shinchiro mpv-winbuild releases on SourceForge) and place `libmpv-2.dll` in the repository root.
-3. **Streamlink CLI:** Install Streamlink so stream URLs can be resolved:
+### Option 1: Windows Installer (Recommended)
+
+Download **`ZenLive_Setup.exe`** from the [Latest Release](https://github.com/TheBleas/ZenLive/releases/latest). The installer bundles `ZenLive.exe`, `libmpv-2.dll`, GLSL shaders, and portable `Streamlink` so no manual setup is needed.
+
+### Option 2: Running from Source
+
+1. Install **Python 3.10+** (Windows 10/11 64-bit).
+2. Download a Windows **`libmpv-2.dll`** build (such as the shinchiro mpv-winbuild releases on SourceForge) and place it in the repository root.
+3. Install **Streamlink CLI**:
    ```powershell
    winget install Streamlink.Streamlink
    ```
-
-## Installation and Running
-
-```powershell
-pip install -r requirements.txt
-python main.py
-```
+4. Install Python dependencies and start ZenLive:
+   ```powershell
+   pip install -r requirements.txt
+   python main.py
+   ```
 
 Optional TLS client dependency (falls back to `urllib` and `curl.exe` when absent):
 
@@ -35,14 +68,14 @@ pip install curl_cffi
 
 ## Optional OAuth Configuration (`.env`)
 
-ZenLive works out of the box with a local profile and manually added channels. If you want official OAuth sync, copy `.env.example` to `.env` in the repository root (or `%LOCALAPPDATA%\ZenLive\.env` for installed builds):
+ZenLive works out of the box with a local profile and manually added channels. To enable official OAuth sync, copy `.env.example` to `.env` in the repository root (or `%LOCALAPPDATA%\ZenLive\.env` for installed builds):
 
 | Platform | Environment Variables | Redirect URI | Notes |
 | :--- | :--- | :--- | :--- |
 | **Twitch** | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TWITCH_REDIRECT_PORT` | `http://localhost:17563/callback` | Leave `TWITCH_CLIENT_SECRET` blank for Implicit flow, or set it for automatic token refresh. |
 | **Kick** | `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `KICK_REDIRECT_PORT` | `http://127.0.0.1:17564/callback` | Uses `user:read channel:read` scopes. |
 
-You can also connect a read/sync follow list or optional session token in **Settings** without configuring OAuth developer keys.
+You can also connect a read-only follow list or optional session token in **Settings** without OAuth developer keys.
 
 ## Keyboard Shortcuts
 
@@ -60,7 +93,7 @@ You can also connect a read/sync follow list or optional session token in **Sett
 | `s` | Save screenshot (`Pictures\ZenLive`) |
 | `c` | Save 30-second clip (`Pictures\ZenLive`) |
 
-## Building the Windows Executable and Installer
+## Building from Source
 
 Ensure `libmpv-2.dll` is present in the repository root, then run `build_exe.bat` (or PyInstaller directly):
 
@@ -82,6 +115,10 @@ Release installers are unsigned unless built with a code-signing certificate, so
 ```powershell
 Get-FileHash .\ZenLive_Setup.exe -Algorithm SHA256
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local test setup and contribution guidelines.
 
 ## License
 

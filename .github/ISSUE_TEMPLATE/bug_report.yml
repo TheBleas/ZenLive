@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a crash, playback issue, or UI bug in ZenLive.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ZenLive
+        2. Select a Kick or Twitch channel
+        3. Click ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_type
+    attributes:
+      label: Build / Installation type
+      options:
+        - Windows Installer (ZenLive_Setup.exe)
+        - Running from source (python main.py)
+        - Custom PyInstaller build
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: ZenLive Version
+      placeholder: "v1.0.1"
+
+  - type: input
+    id: os_info
+    attributes:
+      label: Windows & GPU info
+      placeholder: "Windows 11 24H2 / RTX 4060"

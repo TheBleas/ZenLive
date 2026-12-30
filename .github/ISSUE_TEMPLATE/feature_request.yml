@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest a new capability or enhancement for ZenLive.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or limitation does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you expect the feature to behave.
+    validations:
+      required: true
