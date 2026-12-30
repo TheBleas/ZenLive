@@ -13,7 +13,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/keremekici)
 
-**[Download `ZenLive_Setup.exe` (Windows Installer)](https://github.com/TheBleas/ZenLive/releases/latest)**
+**[Download `ZenLive_Setup.exe` (Windows Installer)](https://github.com/TheBleas/ZenLive/releases/latest)** · **[Changelog](CHANGELOG.md)**
 
 </div>
 
