@@ -86,6 +86,63 @@ Optional TLS client dependency (falls back to `urllib` and `curl.exe` when absen
 pip install curl_cffi
 ```
 
+## Connecting Follow Lists (Twitch & Kick)
+
+ZenLive supports two ways to load your followed channels without OAuth developer credentials, under **Settings > General > Follow Lists**. You can also add single channels anytime using the `+` button in the sidebar.
+
+### Method 1: Automatic Follow Sync (`Connect`)
+
+Connecting a read-only browser session cookie lets ZenLive automatically pull your followed channels at startup and during periodic live checks. Saved sessions also allow optional chat sending directly inside the player.
+
+#### Kick (`session_token`)
+
+1. Open **Settings > General > Follow Lists** and click **Connect** next to Kick.
+2. Make sure you are signed in to [kick.com](https://kick.com) in your browser, then choose either option inside the dialog:
+   - **Browser Console snippet:** Click **Copy Console Snippet**, open DevTools on `kick.com` (`F12` -> **Console**), paste the script, and press **Enter** to copy the token automatically. If Chrome or Edge blocks pasting into the console, type `allow pasting` first and press **Enter**.
+   - **Manual copy:** Open DevTools on `kick.com` (`F12` -> **Application** -> **Cookies** -> `https://kick.com`), select the `session_token` cookie, and copy its value.
+3. Paste the token into ZenLive and save.
+
+#### Twitch (`auth-token`)
+
+1. Open **Settings > General > Follow Lists** and click **Connect** next to Twitch.
+2. Make sure you are signed in to [twitch.tv](https://www.twitch.tv) in your browser, then choose either option inside the dialog:
+   - **Browser Console snippet:** Click **Copy Console Snippet**, open DevTools on `twitch.tv` (`F12` -> **Console**), paste the script, and press **Enter** to copy the token automatically. If Chrome or Edge blocks pasting into the console, type `allow pasting` first and press **Enter**.
+   - **Manual copy:** Open DevTools on `twitch.tv` (`F12` -> **Application** -> **Cookies** -> `https://www.twitch.tv`), select the `auth-token` cookie, and copy its value.
+3. Paste the token into ZenLive and save.
+
+#### Updating or Disconnecting
+
+Once connected, the **Connect** button changes to **Update** and **Disconnect**:
+
+- Click **Update** to refresh an expired cookie and re-sync your follow list.
+- Click **Disconnect** to remove the encrypted session token from your local profile.
+
+### Method 2: One-Time Follow List Import (`Import Follow List`)
+
+If you prefer not to save a session cookie, you can export your follow list once from the browser and paste it into ZenLive.
+
+#### Kick Import
+
+1. Open **Settings > General > Follow Lists** and click **Import Follow List** under Kick.
+2. Click **Open kick.com/following** (or visit `https://kick.com/following` in your browser while signed in).
+3. Click **Copy Console Snippet (F12)** in the dialog, open the **Console** tab in browser DevTools (`F12`), paste the snippet, and press **Enter** (if your browser warns about pasting, type `allow pasting` first). The script collects your followed channels and copies a JSON list to your clipboard.
+4. Return to ZenLive and paste (`Ctrl+V`) into the text box. Plain channel names (one per line or comma-separated) also work if you prefer to enter them manually.
+5. Choose whether to replace existing Kick channels or merge with them, then click **Import & Scan Live**.
+
+#### Twitch Import
+
+1. Open **Settings > General > Follow Lists** and click **Import Follow List** under Twitch.
+2. Click **Open Twitch Following Page** (or visit `https://www.twitch.tv/directory/following/channels` while signed in).
+3. Click **Copy Console Snippet (F12)** in the dialog, open the **Console** tab in browser DevTools (`F12`), paste the snippet, and press **Enter** (scroll the page down first if you follow many channels that have not loaded yet).
+4. Return to ZenLive and paste (`Ctrl+V`) the copied JSON or plain channel usernames into the input box.
+5. Choose whether to clear old Twitch channels before importing or merge them, then click **Import & Scan Live**.
+
+### Token Privacy and Local Storage
+
+- Your `session_token` and `auth-token` cookies stay on your own Windows machine.
+- ZenLive encrypts saved tokens using Windows DPAPI (`CryptProtectData`) inside your local SQLite profile database (`%LOCALAPPDATA%\ZenLive`).
+- Never share your `session_token` or `auth-token` values publicly, because anyone holding them can access that account session.
+
 ## Optional OAuth Configuration (`.env`)
 
 ZenLive works out of the box with a local profile and manually added channels. To enable official OAuth sync, copy `.env.example` to `.env` in the repository root (or `%LOCALAPPDATA%\ZenLive\.env` for installed builds):
