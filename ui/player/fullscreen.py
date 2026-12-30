@@ -1,0 +1,526 @@
+"""64-bit güvenli Win32 çoklu monitör tam ekran ve tiyatro modu yönetimi."""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import sys
+import time
+import tkinter as tk
+from typing import Any
+
+import customtkinter as ctk
+
+__all__ = ["_Win32FullscreenState", "_FullscreenMixin"]
+
+_log = logging.getLogger(__name__)
+
+
+class _Win32FullscreenState:
+    """Pencereyi bulunduğu monitörde kenarlıksız tam ekrana geçirir ve eski konumuna döndürür."""
+
+    GWL_STYLE = -16
+    GWL_EXSTYLE = -20
+    WS_POPUP = 0x80000000
+    WS_VISIBLE = 0x10000000
+    # WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER | WS_DLGFRAME
+    WS_CHROME_MASK = 0x01CF0000 | 0x00800000 | 0x00400000
+    # WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE
+    WS_EX_CHROME_MASK = 0x00000001 | 0x00000100 | 0x00000200 | 0x00020000
+    HWND_TOP = 0
+    SW_RESTORE = 9
+    SW_MAXIMIZE = 3
+    MONITOR_DEFAULTTONEAREST = 2
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_FRAMECHANGED = 0x0020
+    SWP_NOZORDER = 0x0004
+    SWP_NOOWNERZORDER = 0x0200
+    SWP_SHOWWINDOW = 0x0040
+    DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    DWMWCP_DEFAULT = 0
+    DWMWCP_DONOTROUND = 1
+
+    def __init__(self) -> None:
+        self.active: bool = False
+        self._saved_style: int = 0
+        self._saved_exstyle: int = 0
+        self._saved_rect: tuple[int, int, int, int] = (100, 100, 1320, 800)
+        self._saved_placement: Any = None
+        self._was_zoomed: bool = False
+        self._win32_ready = False
+        self._dwm_set_attr: Any = None
+        if sys.platform == "win32":
+            self._setup_win32_prototypes()
+
+    def _setup_win32_prototypes(self) -> None:
+        try:
+            from ctypes import wintypes
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            class WINDOWPLACEMENT(ctypes.Structure):
+                _fields_ = [
+                    ("length", wintypes.UINT),
+                    ("flags", wintypes.UINT),
+                    ("showCmd", wintypes.UINT),
+                    ("ptMinPosition", wintypes.POINT),
+                    ("ptMaxPosition", wintypes.POINT),
+                    ("rcNormalPosition", wintypes.RECT),
+                ]
+
+            self._MONITORINFO = MONITORINFO
+            self._WINDOWPLACEMENT = WINDOWPLACEMENT
+            self._RECT = wintypes.RECT
+            u32 = ctypes.windll.user32
+
+            self._GetParent = u32.GetParent
+            self._GetParent.argtypes = [wintypes.HWND]
+            self._GetParent.restype = wintypes.HWND
+
+            self._GetAncestor = u32.GetAncestor
+            self._GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            self._GetAncestor.restype = wintypes.HWND
+
+            self._IsZoomed = u32.IsZoomed
+            self._IsZoomed.argtypes = [wintypes.HWND]
+            self._IsZoomed.restype = wintypes.BOOL
+
+            self._ShowWindow = u32.ShowWindow
+            self._ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._ShowWindow.restype = wintypes.BOOL
+
+            self._GetWindowRect = u32.GetWindowRect
+            self._GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            self._GetWindowRect.restype = wintypes.BOOL
+
+            self._GetWindowPlacement = u32.GetWindowPlacement
+            self._GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+            self._GetWindowPlacement.restype = wintypes.BOOL
+
+            self._SetWindowPlacement = u32.SetWindowPlacement
+            self._SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+            self._SetWindowPlacement.restype = wintypes.BOOL
+
+            self._MonitorFromWindow = u32.MonitorFromWindow
+            self._MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            self._MonitorFromWindow.restype = wintypes.HMONITOR
+
+            self._GetMonitorInfoW = u32.GetMonitorInfoW
+            self._GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+            self._GetMonitorInfoW.restype = wintypes.BOOL
+
+            self._GetWindowLongPtr = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
+            self._GetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._GetWindowLongPtr.restype = ctypes.c_ssize_t
+
+            self._SetWindowLongPtr = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
+            self._SetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            self._SetWindowLongPtr.restype = ctypes.c_ssize_t
+
+            self._SetWindowPos = u32.SetWindowPos
+            self._SetWindowPos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            self._SetWindowPos.restype = wintypes.BOOL
+
+            try:
+                dwm = ctypes.windll.dwmapi
+                self._dwm_set_attr = dwm.DwmSetWindowAttribute
+                self._dwm_set_attr.argtypes = [
+                    wintypes.HWND,
+                    wintypes.DWORD,
+                    ctypes.c_void_p,
+                    wintypes.DWORD,
+                ]
+                self._dwm_set_attr.restype = ctypes.c_long
+            except Exception as exc:
+                _log.debug("dwmapi kullanılamadı: %s", exc)
+                self._dwm_set_attr = None
+
+            self._win32_ready = True
+        except Exception as exc:
+            _log.debug("Win32 tam ekran prototipleri başlatılamadı: %s", exc)
+            self._win32_ready = False
+
+    def _set_corner_preference(self, hwnd: int, pref: int) -> None:
+        if self._dwm_set_attr is None:
+            return
+        try:
+            val = ctypes.c_int(pref)
+            self._dwm_set_attr(
+                hwnd,
+                self.DWMWA_WINDOW_CORNER_PREFERENCE,
+                ctypes.byref(val),
+                ctypes.sizeof(val),
+            )
+        except Exception as exc:
+            _log.debug("DWM pencere köşe tercihi ayarlanamadı: %s", exc)
+
+    def _top_hwnd(self, window: tk.Tk | ctk.CTk) -> int:
+        window.update_idletasks()
+        raw = int(window.winfo_id())
+        root = int(self._GetAncestor(raw, 2) or 0)  # GA_ROOT = 2
+        if root:
+            return root
+        parent = int(self._GetParent(raw) or 0)
+        return parent or raw
+
+    def enter(self, window: tk.Tk | ctk.CTk) -> None:
+        if self.active:
+            return
+        if self._win32_ready:
+            try:
+                hwnd = self._top_hwnd(window)
+                self._was_zoomed = bool(self._IsZoomed(hwnd))
+                wp = self._WINDOWPLACEMENT()
+                wp.length = ctypes.sizeof(self._WINDOWPLACEMENT)
+                if self._GetWindowPlacement(hwnd, ctypes.byref(wp)):
+                    self._saved_placement = wp
+                else:
+                    self._saved_placement = None
+                rect = self._RECT()
+                self._GetWindowRect(hwnd, ctypes.byref(rect))
+                self._saved_rect = (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+                self._saved_style = int(self._GetWindowLongPtr(hwnd, self.GWL_STYLE))
+                self._saved_exstyle = int(self._GetWindowLongPtr(hwnd, self.GWL_EXSTYLE))
+
+                hmon = self._MonitorFromWindow(hwnd, self.MONITOR_DEFAULTTONEAREST)
+                mi = self._MONITORINFO()
+                mi.cbSize = ctypes.sizeof(self._MONITORINFO)
+                if self._GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    mr = mi.rcMonitor
+                    new_style = (self._saved_style & ~self.WS_CHROME_MASK) | self.WS_POPUP | self.WS_VISIBLE
+                    new_exstyle = self._saved_exstyle & ~self.WS_EX_CHROME_MASK
+                    self._SetWindowLongPtr(hwnd, self.GWL_STYLE, new_style)
+                    self._SetWindowLongPtr(hwnd, self.GWL_EXSTYLE, new_exstyle)
+                    self._set_corner_preference(hwnd, self.DWMWCP_DONOTROUND)
+                    self._SetWindowPos(
+                        hwnd,
+                        self.HWND_TOP,
+                        mr.left,
+                        mr.top,
+                        mr.right - mr.left,
+                        mr.bottom - mr.top,
+                        self.SWP_FRAMECHANGED | self.SWP_SHOWWINDOW,
+                    )
+                    self.active = True
+                    return
+            except Exception as exc:
+                _log.debug("Win32 tam ekrana giriş hatası: %s", exc)
+
+        try:
+            window.attributes("-fullscreen", True)
+            self.active = True
+        except Exception as exc:
+            _log.debug("Tk tam ekrana giriş hatası: %s", exc)
+
+    def leave(self, window: tk.Tk | ctk.CTk) -> None:
+        if not self.active:
+            return
+        self.active = False
+        if self._win32_ready and self._saved_style:
+            try:
+                hwnd = self._top_hwnd(window)
+                # WS_MAXIMIZE bayrağı varsa SetWindowPlacement/ShowWindow ile temiz geçiş yap
+                restored_style = self._saved_style & ~0x01000000
+                self._SetWindowLongPtr(hwnd, self.GWL_STYLE, restored_style)
+                self._SetWindowLongPtr(hwnd, self.GWL_EXSTYLE, self._saved_exstyle)
+                self._set_corner_preference(hwnd, self.DWMWCP_DEFAULT)
+                if self._saved_placement is not None:
+                    self._SetWindowPlacement(hwnd, ctypes.byref(self._saved_placement))
+                    self._SetWindowPos(
+                        hwnd,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        self.SWP_NOMOVE
+                        | self.SWP_NOSIZE
+                        | self.SWP_NOZORDER
+                        | self.SWP_NOOWNERZORDER
+                        | self.SWP_FRAMECHANGED
+                        | self.SWP_SHOWWINDOW,
+                    )
+                else:
+                    x, y, w, h = self._saved_rect
+                    self._SetWindowPos(
+                        hwnd,
+                        0,
+                        x,
+                        y,
+                        max(640, w),
+                        max(420, h),
+                        self.SWP_NOZORDER | self.SWP_NOOWNERZORDER | self.SWP_FRAMECHANGED | self.SWP_SHOWWINDOW,
+                    )
+                    if self._was_zoomed:
+                        self._ShowWindow(hwnd, self.SW_MAXIMIZE)
+                if hasattr(window, "theme_manager"):
+                    window.theme_manager.apply_win11_titlebar(window)
+                return
+            except Exception as exc:
+                _log.debug("Win32 tam ekrandan çıkış hatası: %s", exc)
+
+        try:
+            window.attributes("-fullscreen", False)
+        except Exception as exc:
+            _log.debug("Tk tam ekrandan çıkış hatası: %s", exc)
+
+
+class _FullscreenMixin:
+    """PlayerView için tam ekran, tiyatro modu, fare izleme ve bölme görünürlüğü metotları."""
+
+    def _toggle_fullscreen_chat(self) -> None:
+        """Tam ekrandan çıkmadan sohbeti sağ tarafta açar/kapatır."""
+        self._fs_chat_open = not self._fs_chat_open
+        self._fs_controls_visible = True
+        self._last_pointer_move_ts = time.monotonic()
+        self._apply_pane_visibility()
+        self._style_mode_buttons(self.theme_manager.current)
+
+    def toggle_theater_mode(self) -> None:
+        if self._fs_helper.active:
+            self._toggle_fullscreen_chat()
+            return
+        self._theater_mode = not self._theater_mode
+        if self._theater_mode:
+            # Tiyatro modunda (tam ekran olmasa da) sohbet paneli açık gelir
+            self._theater_chat_open = True
+            self.app.set_chrome_visible(topbar_visible=False)
+            self._fs_controls_visible = True
+            try:
+                self._last_pointer_xy = self.winfo_pointerxy()
+            except Exception as exc:
+                _log.debug("Fare konumu alınamadı: %s", exc)
+            self._last_pointer_move_ts = time.monotonic()
+            self._apply_pane_visibility()
+            self._style_mode_buttons(self.theme_manager.current)
+            self._start_fullscreen_pointer_watch()
+        else:
+            self._stop_pointer_watch()
+            self.app.set_chrome_visible(topbar_visible=True)
+            self._fs_controls_visible = True
+            self._apply_pane_visibility()
+            self._style_mode_buttons(self.theme_manager.current)
+
+    def toggle_fullscreen(self) -> None:
+        if self._fs_helper.active:
+            self.exit_fullscreen()
+        else:
+            self.enter_fullscreen()
+
+    def enter_fullscreen(self) -> None:
+        if self._fs_helper.active or getattr(self, "_fs_transitioning", False):
+            return
+        self._fs_transitioning = True
+        try:
+            if self._vod_panel_open:
+                self.close_vod_panel()
+            self._fs_chat_open = False
+            self.app.set_chrome_visible(topbar_visible=False)
+            self._fs_helper.enter(self.app)
+            self._fs_controls_visible = True
+            try:
+                self._last_pointer_xy = self.winfo_pointerxy()
+            except Exception as exc:
+                _log.debug("Tam ekranda fare konumu alınamadı: %s", exc)
+            self._last_pointer_move_ts = time.monotonic()
+            self._apply_pane_visibility()
+            self._style_mode_buttons(self.theme_manager.current)
+            self._start_fullscreen_pointer_watch()
+            self.after(60, self._sync_overlay_bar)
+            self.after(180, self._sync_overlay_bar)
+        finally:
+            self._fs_transitioning = False
+
+    def exit_fullscreen(self) -> None:
+        if not self._fs_helper.active or getattr(self, "_fs_transitioning", False):
+            return
+        self._fs_transitioning = True
+        try:
+            self._fs_chat_open = False
+            self._fs_helper.leave(self.app)
+            if self._theater_mode:
+                self.app.set_chrome_visible(topbar_visible=False)
+                self._fs_controls_visible = True
+                self._last_pointer_move_ts = time.monotonic()
+                self._start_fullscreen_pointer_watch()
+            else:
+                self._stop_pointer_watch()
+                self.app.set_chrome_visible(topbar_visible=True)
+                self._fs_controls_visible = True
+            self._apply_pane_visibility()
+            self._style_mode_buttons(self.theme_manager.current)
+            self.after(60, self._sync_overlay_bar)
+        finally:
+            self._fs_transitioning = False
+
+    def handle_escape(self) -> None:
+        if getattr(self, "_add_drawer_open", False):
+            self._close_add_drawer()
+        elif self._vod_panel_open:
+            self.close_vod_panel()
+        elif self._fs_helper.active:
+            self.exit_fullscreen()
+        elif self._theater_mode:
+            self.toggle_theater_mode()
+
+    def _stop_pointer_watch(self) -> None:
+        if self._fs_poll_after_id:
+            try:
+                self.after_cancel(self._fs_poll_after_id)
+            except Exception as exc:
+                _log.debug("İşaretçi zamanlayıcısı iptal hatası: %s", exc)
+            self._fs_poll_after_id = None
+
+    def _on_stage_pointer_motion(self, _event: tk.Event | None = None) -> None:
+        if not (self._fs_helper.active or self._theater_mode):
+            return
+        try:
+            mx, my = self.winfo_pointerxy()
+        except Exception as exc:
+            _log.debug("Hareket olayında fare konumu alınamadı: %s", exc)
+            return
+        if abs(mx - self._last_pointer_xy[0]) < 3 and abs(my - self._last_pointer_xy[1]) < 3:
+            return
+        self._last_pointer_xy = (mx, my)
+        self._last_pointer_move_ts = time.monotonic()
+        if not self._fs_controls_visible:
+            self._fs_controls_visible = True
+            self._sync_overlay_bar()
+
+    def _start_fullscreen_pointer_watch(self) -> None:
+        self._stop_pointer_watch()
+        self._poll_fullscreen_pointer()
+
+    def _poll_fullscreen_pointer(self) -> None:
+        self._fs_poll_after_id = None
+        if not self.winfo_exists() or not (self._fs_helper.active or self._theater_mode):
+            return
+        try:
+            mx, my = self.winfo_pointerxy()
+            dx = abs(mx - self._last_pointer_xy[0])
+            dy = abs(my - self._last_pointer_xy[1])
+            now = time.monotonic()
+            if dx >= 3 or dy >= 3:
+                self._last_pointer_xy = (mx, my)
+                self._last_pointer_move_ts = now
+                if not self._fs_controls_visible:
+                    self._fs_controls_visible = True
+                    self._sync_overlay_bar()
+            else:
+                hovering_deck = False
+                overlay_win = self._controls_overlay_win
+                if (
+                    self._fs_controls_visible
+                    and overlay_win is not None
+                    and overlay_win.winfo_exists()
+                    and overlay_win.winfo_ismapped()
+                ):
+                    try:
+                        bx = int(overlay_win.winfo_rootx())
+                        by = int(overlay_win.winfo_rooty())
+                        bw = int(overlay_win.winfo_width())
+                        bh = int(overlay_win.winfo_height())
+                        hovering_deck = (bx <= mx <= bx + bw) and ((by - 14) <= my <= by + bh)
+                    except Exception:
+                        hovering_deck = False
+                popover_open = self._popover is not None and self._popover.winfo_exists()
+                if (
+                    self._fs_controls_visible
+                    and not hovering_deck
+                    and not popover_open
+                    and not self._scrubbing
+                    and (now - self._last_pointer_move_ts) >= 2.4
+                ):
+                    self._fs_controls_visible = False
+                    self._sync_overlay_bar()
+        except Exception as exc:
+            _log.debug("Tam ekran işaretçi yoklama hatası: %s", exc)
+        self._fs_poll_after_id = self.after(180, self._poll_fullscreen_pointer)
+
+    def _sync_overlay_bar(self) -> None:
+        if not self.winfo_exists():
+            return
+        immersive = self._fs_helper.active or self._theater_mode
+        try:
+            if immersive:
+                # Tam ekran ve tiyatro modunda gömülü barı kaldır, video alanını hiç küçültme;
+                # kontrol barını video üzerinde yarı saydam yüzen katman olarak göster/gizle.
+                self._docked_bar.deck.grid_remove()
+                self.video_holder.grid_configure(row=1, column=0, sticky="nsew")
+                self._set_controls_overlay_visible(bool(self._fs_controls_visible))
+            else:
+                self._set_controls_overlay_visible(False, immediate=True)
+                self._docked_bar.deck.grid(row=2, column=0, sticky="ew")
+                self.video_holder.grid_configure(row=1, column=0, sticky="nsew")
+            if self._speed_pill is not None and self._speed_pill.is_visible:
+                self._speed_pill.reposition(self.video_holder)
+        except Exception as exc:
+            _log.debug("Overlay bar senkronizasyon hatası: %s", exc)
+
+    def _apply_pane_visibility(self) -> None:
+        in_fs = self._fs_helper.active
+        immersive = in_fs or self._theater_mode
+        show_left = self._sidebar_open and not immersive
+
+        if show_left:
+            self.left_sidebar.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        else:
+            self.left_sidebar.grid_remove()
+
+        if in_fs:
+            self.stream_tab_bar.grid_remove()
+        else:
+            self.stream_tab_bar.grid(row=0, column=1, columnspan=2, sticky="ew")
+        if immersive:
+            self.status_bar.grid_remove()
+
+        if self._vod_panel_open and not in_fs:
+            self.center_stage.grid_remove()
+            show_right = self._theater_chat_open if self._theater_mode else self._chat_open
+            if show_right:
+                self.vod_panel.grid(row=1, column=1, columnspan=1, sticky="nsew")
+                self.chat_panel.grid(row=1, column=2, sticky="nsew")
+            else:
+                self.chat_panel.grid_remove()
+                self.vod_panel.grid(row=1, column=1, columnspan=2, sticky="nsew")
+            if hasattr(self, "_update_chat_channel_header"):
+                self._update_chat_channel_header()
+            self._sync_overlay_bar()
+            return
+
+        self.vod_panel.grid_remove()
+        if hasattr(self, "_update_chat_channel_header"):
+            self._update_chat_channel_header()
+        self.center_stage.grid(row=1, column=1, sticky="nsew")
+
+        if in_fs:
+            show_right = self._fs_chat_open
+        elif self._theater_mode:
+            show_right = self._theater_chat_open
+        else:
+            show_right = self._chat_open
+        if show_right:
+            self.chat_panel.grid(row=1, column=2, sticky="nsew")
+        else:
+            self.chat_panel.grid_remove()
+
+        if not immersive:
+            self.status_bar.grid(row=0, column=0, sticky="ew")
+        self.center_stage.grid_configure(row=1, column=1, sticky="nsew")
+        self.video_holder.grid_configure(row=1, column=0, sticky="nsew")
+        self.after_idle(self._sync_overlay_bar)

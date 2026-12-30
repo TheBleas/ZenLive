@@ -1,0 +1,35 @@
+# Ortam değişkenleri ve gizli anahtarlar
+.env
+.env.*
+!.env.example
+
+# Yerel veritabanı ve günlükler
+zenlive.db*
+*.log
+mpv_log.txt*
+
+# Kullanıcı profil fotoğrafları
+avatars/
+
+# Derleme ve dağıtım çıktıları
+build/
+build_stage/
+dist/
+release/
+release_build/
+*.egg-info/
+
+# Python önbellekleri
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.agents/
+shader_cache/
+
+# Sanal ortamlar
+.venv/
+venv/
+
+# İkili kütüphaneler
+libmpv*.dll

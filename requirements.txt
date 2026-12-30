@@ -1,0 +1,34 @@
+# ZenLive — Temel Python Bağımlılıkları
+# Kurulum: pip install -r requirements.txt
+
+customtkinter>=5.2.0
+python-mpv>=1.0.5
+Pillow>=10.0.0
+# HTTP/2 bağlantıları ve kalıcı bağlantı havuzu ile ağ istekleri:
+httpx[http2]>=0.27.0
+# Rust tabanlı hızlı JSON ayrıştırma ve serileştirme:
+orjson>=3.10.0
+# Sistem tepsisi (System Tray) ikonu ve menüsü:
+pystray>=0.19.5
+# Birim testlerini çalıştırmak için:
+# pytest>=8.0.0
+
+# ---------------------------------------------------------------------------
+# Önerilen / İsteğe Bağlı Python Paketleri
+# ---------------------------------------------------------------------------
+# Kick API'nin Cloudflare TLS parmak izi korumasını aşmak için önerilir
+# (kurulu değilse ZenLive otomatik olarak urllib ve curl.exe yedeğine geçer):
+curl_cffi>=0.7.0
+#
+# Tek dosya Windows yürütülebilir paketi (ZenLive.exe) derlemek için:
+# pyinstaller>=6.0.0
+
+# ---------------------------------------------------------------------------
+# Harici Sistem Gereksinimleri (pip ile kurulmaz)
+# ---------------------------------------------------------------------------
+# 1. streamlink CLI (canlı yayın ve Twitch VOD çözümleme):
+#    winget install Streamlink.Streamlink
+#    (veya taşınabilir streamlink.exe dosyasını proje klasörüne koyun)
+#
+# 2. libmpv-2.dll (proje kök dizininde bulunmalıdır):
+#    https://sourceforge.net/projects/mpv-player-windows/files/libmpv/
