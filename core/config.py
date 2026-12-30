@@ -16,7 +16,7 @@ from typing import Any
 from core.build_flags import PUBLIC_RELEASE as _BUILD_PUBLIC_RELEASE
 
 APP_NAME: str = "ZenLive"
-APP_VERSION: str = "1.0.1"
+APP_VERSION: str = "1.0.2"
 NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
 
 

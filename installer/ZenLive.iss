@@ -2,7 +2,7 @@
 ; release_build\dist\ZenLive\ZenLive.exe and release_build\streamlink\ must be prepared before compiling.
 
 #define MyAppName "ZenLive"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "ZenLive"
 #define MyAppExeName "ZenLive.exe"
 
