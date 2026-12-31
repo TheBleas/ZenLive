@@ -9,12 +9,15 @@ import os
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from typing import Any
 
 import customtkinter as ctk
+from PIL import Image, ImageDraw, ImageTk
 
 from assets.logo_assets import (
     ensure_app_icons,
@@ -44,6 +47,7 @@ from core.display import (
 from core.i18n import format_compact_number, format_relative_time, t
 from core.models import PlatformMeta
 from themes.theme_manager import ThemeManager, ThemePalette
+from ui.motion import animations_enabled, ease_out
 
 __all__ = [
     "FONT_FAMILY",
@@ -62,6 +66,8 @@ __all__ = [
     "apply_hover_scale",
     "apply_hover_border",
     "refresh_hover_border",
+    "attach_glow_hover",
+    "install_text_context_menu",
     "apply_window_icon",
     "center_toplevel",
     "Tooltip",
@@ -79,6 +85,7 @@ __all__ = [
     "KickFollowImportDialog",
     "TwitchSessionDialog",
     "TwitchFollowImportDialog",
+    "ConnectGuideDialog",
     "looks_like_script_or_code",
     "parse_kick_follow_import",
     "parse_twitch_follow_import",
@@ -595,6 +602,107 @@ def refresh_hover_border(
 # ---------------------------------------------------------------------------
 
 
+def attach_glow_hover(button: ctk.CTkButton, draw: Callable[[float], None]) -> Callable[[], None]:
+    """Fare üzerine gelince düğme simgesini yumuşakça parlatır.
+
+    ``draw`` 0 (sönük) ile 1 (tam parlak) arasında bir değerle simgeyi çizer. Dönen işlev, tema
+    değiştiğinde simgeyi son parlaklığıyla yeniden çizer.
+    """
+    steps, step_ms = 6, 18
+    state: dict[str, Any] = {"p": 0.0, "job": None}
+
+    def _set(value: float) -> None:
+        state["p"] = value
+        draw(value)
+
+    def _animate(target: float) -> None:
+        if state["job"]:
+            button.after_cancel(state["job"])
+            state["job"] = None
+        if not animations_enabled():
+            _set(target)
+            return
+        start = state["p"]
+
+        def _tick(step: int) -> None:
+            state["job"] = None
+            if not button.winfo_exists():
+                return
+            _set(target if step >= steps else start + (target - start) * ease_out(step / steps))
+            if step < steps:
+                state["job"] = button.after(step_ms, _tick, step + 1)
+
+        _tick(1)
+
+    def _on_leave(_event: Any) -> None:
+        # İmleç düğmenin kendi alt parçaları arasında gezinirken de <Leave> gelir
+        dx = button.winfo_pointerx() - button.winfo_rootx()
+        dy = button.winfo_pointery() - button.winfo_rooty()
+        if not (0 <= dx < button.winfo_width() and 0 <= dy < button.winfo_height()):
+            _animate(0.0)
+
+    button.bind("<Enter>", lambda _e: _animate(1.0), add="+")
+    button.bind("<Leave>", _on_leave, add="+")
+    return lambda: draw(state["p"])
+
+
+def install_text_context_menu(root: tk.Misc, theme_manager: ThemeManager) -> None:
+    """Uygulamadaki tüm yazı kutularına sağ tık menüsü (kes, kopyala, yapıştır, tümünü seç) ekler."""
+
+    def _popup(event: tk.Event) -> None:
+        box = event.widget
+        if not isinstance(box, (tk.Entry, tk.Text)) or str(box.cget("state")) != "normal":
+            return
+        box.focus_set()
+        if isinstance(box, tk.Entry):
+            # CTkEntry ipucu yazısını gerçek metin gibi kutuya koyar
+            has_text = bool(box.get()) and not getattr(box.master, "_placeholder_text_active", False)
+            selected = has_text and box.selection_present()
+            hidden = bool(box.cget("show"))
+        else:
+            has_text = box.compare("end-1c", ">", "1.0")
+            selected = bool(box.tag_ranges("sel"))
+            hidden = False
+        try:
+            can_paste = bool(box.clipboard_get())
+        except tk.TclError:
+            can_paste = False
+
+        p = theme_manager.current
+        old = getattr(root, "_text_context_menu", None)
+        if old is not None:
+            old.destroy()
+        menu = tk.Menu(
+            root,
+            tearoff=0,
+            bg=p.card,
+            fg=p.text_primary,
+            activebackground=p.surface_alt,
+            activeforeground=p.text_primary,
+            disabledforeground=p.text_muted,
+            bd=1,
+        )
+        root._text_context_menu = menu  # type: ignore[attr-defined]
+        for key, virtual_event, enabled in (
+            ("menu.cut", "<<Cut>>", selected and not hidden),
+            ("menu.copy", "<<Copy>>", selected and not hidden),
+            ("menu.paste", "<<Paste>>", can_paste),
+            ("menu.select_all", "<<SelectAll>>", has_text),
+        ):
+            menu.add_command(
+                label=t(key),
+                state="normal" if enabled else "disabled",
+                command=lambda ev=virtual_event: box.event_generate(ev),
+            )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    for widget_class in ("Entry", "Text"):
+        root.bind_class(widget_class, "<Button-3>", _popup, add="+")
+
+
 class PlatformBadge(ctk.CTkFrame):
     """PlatformMeta tabanlı kompakt platform renk rozeti (Twitch mor / Kick yeşil)."""
 
@@ -655,8 +763,38 @@ def _lerp_hex(c1: str, c2: str, t: float) -> str:
     return "#{:02X}{:02X}{:02X}".format(*out)
 
 
+@lru_cache(maxsize=512)
+def _render_switch_frame(
+    width: int,
+    height: int,
+    bg: str,
+    track: str,
+    thumb: str,
+    progress: float,
+    squash: float,
+) -> Image.Image:
+    """Anahtarın tek karesini 4 kat çözünürlükte çizip küçültür; böylece kenarlar pürüzsüz olur."""
+    ss = 4
+    w, h = width * ss, height * ss
+    img = Image.new("RGB", (w, h), bg)
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((0, 0, w - 1, h - 1), radius=h / 2.0, fill=track)
+
+    pad = h * 0.13
+    base_d = h - pad * 2.0
+    thumb_w = base_d * (1.0 + 0.34 * squash)
+    thumb_h = base_d * (1.0 - 0.10 * squash)
+    x0 = pad + max(0.0, w - pad * 2.0 - thumb_w) * progress
+    y0 = (h - thumb_h) / 2.0
+    draw.rounded_rectangle((x0, y0, x0 + thumb_w - 1, y0 + thumb_h - 1), radius=thumb_h / 2.0, fill=thumb)
+    return img.resize((width, height), Image.Resampling.LANCZOS)
+
+
 class AnimatedToggleSwitch(tk.Canvas):
-    """Yumuşak kayma, esneme (toggle squash) ve renk geçişi animasyonlu aç/kapa anahtarı."""
+    """Kenar yumuşatmalı, DPI uyumlu ve esneme (toggle squash) animasyonlu aç/kapa anahtarı."""
+
+    _DURATION_MS = 220
+    _FRAME_MS = 10
 
     def __init__(
         self,
@@ -672,17 +810,21 @@ class AnimatedToggleSwitch(tk.Canvas):
         thumb_on: str = "#FFFFFF",
         command: Callable[[bool], None] | None = None,
     ) -> None:
+        try:
+            scale = max(1.0, float(get_widget_scaling_factor(master)))
+        except Exception:
+            scale = 1.0
+        self._sw_width = int(round(width * scale))
+        self._sw_height = int(round(height * scale))
         super().__init__(
             master,
-            width=width,
-            height=height,
+            width=self._sw_width,
+            height=self._sw_height,
             bg=bg_color,
             bd=0,
             highlightthickness=0,
             cursor="hand2",
         )
-        self._sw_width = int(width)
-        self._sw_height = int(height)
         self._bg_color = bg_color
         self._track_off = track_off
         self._track_on = track_on
@@ -695,6 +837,9 @@ class AnimatedToggleSwitch(tk.Canvas):
         self._squash: float = 0.0
         self._anim_after_id: str | None = None
         self._hovered: bool = False
+        self._frame_sig: tuple[Any, ...] | None = None
+        self._photo = ImageTk.PhotoImage("RGB", (self._sw_width, self._sw_height), master=self)
+        self.create_image(0, 0, image=self._photo, anchor="nw")
 
         self.bind("<Button-1>", self._on_click, add="+")
         self.bind("<Enter>", self._on_enter, add="+")
@@ -710,9 +855,9 @@ class AnimatedToggleSwitch(tk.Canvas):
         changed = nxt != self._value
         self._value = nxt
         target = 1.0 if nxt else 0.0
-        if animate and abs(self._progress - target) > 0.01:
+        if animate and abs(self._progress - target) > 0.01 and self.winfo_viewable() and animations_enabled():
             self._animate_to(target)
-        else:
+        elif changed or self._anim_after_id is None:
             self._cancel_anim()
             self._progress = target
             self._squash = 0.0
@@ -771,57 +916,45 @@ class AnimatedToggleSwitch(tk.Canvas):
     def _animate_to(self, target: float) -> None:
         self._cancel_anim()
         start = self._progress
-        steps = 10
-        step_ms = 17
+        started_at = time.perf_counter()
 
-        def _tick(step: int) -> None:
+        def _tick() -> None:
             self._anim_after_id = None
             if not self.winfo_exists():
                 return
-            t = min(1.0, step / float(steps))
-            eased = 1.0 - (1.0 - t) ** 3
-            self._progress = start + (target - start) * eased
-            # Kayma ortasında yumuşak yatay esneme (toggle squash)
-            self._squash = math.sin(math.pi * t) * 3.4
-            self._redraw()
-            if step < steps:
-                self._anim_after_id = self.after(step_ms, lambda s=step + 1: _tick(s))
-            else:
+            t = min(1.0, (time.perf_counter() - started_at) * 1000.0 / self._DURATION_MS)
+            self._progress = start + (target - start) * ease_out(t)
+            # Başparmak yola çıkarken uzar, yerine otururken eski biçimine döner
+            self._squash = math.sin(math.pi * math.sqrt(t))
+            if t >= 1.0:
                 self._progress = target
                 self._squash = 0.0
-                self._redraw()
+            self._redraw()
+            if t < 1.0:
+                self._anim_after_id = self.after(self._FRAME_MS, _tick)
 
-        _tick(1)
-
-    def _draw_pill(self, x0: float, y0: float, x1: float, y1: float, fill: str) -> None:
-        h = max(2.0, y1 - y0)
-        w = max(h, x1 - x0)
-        r = h / 2.0
-        self.create_oval(x0, y0, x0 + h, y1, fill=fill, outline="")
-        self.create_oval(x0 + w - h, y0, x0 + w, y1, fill=fill, outline="")
-        if w > h:
-            self.create_rectangle(x0 + r, y0, x0 + w - r, y1, fill=fill, outline="")
+        _tick()
 
     def _redraw(self) -> None:
         if not self.winfo_exists():
             return
-        self.delete("all")
-        w = float(self._sw_width)
-        h = float(self._sw_height)
-        pad = 3.0
-        track_color = _lerp_hex(self._track_off, self._track_on, self._progress)
-        if self._hovered and self._progress < 0.5:
-            track_color = _lerp_hex(track_color, "#FFFFFF", 0.08)
-        self._draw_pill(0.0, 0.0, w, h, track_color)
-
-        base_d = h - pad * 2.0
-        stretch = self._squash
-        thumb_w = min(w - pad * 2.0, base_d + stretch)
-        travel = max(0.0, (w - pad * 2.0) - thumb_w)
-        tx0 = pad + travel * self._progress
-        ty0 = pad
-        thumb_color = _lerp_hex(self._thumb_off, self._thumb_on, self._progress)
-        self._draw_pill(tx0, ty0, tx0 + thumb_w, ty0 + base_d, thumb_color)
+        progress = round(self._progress, 2)
+        track = _lerp_hex(self._track_off, self._track_on, progress)
+        if self._hovered:
+            track = _lerp_hex(track, "#FFFFFF", 0.08)
+        sig = (
+            self._sw_width,
+            self._sw_height,
+            self._bg_color,
+            track,
+            _lerp_hex(self._thumb_off, self._thumb_on, progress),
+            progress,
+            round(self._squash, 2),
+        )
+        if sig == self._frame_sig:
+            return
+        self._frame_sig = sig
+        self._photo.paste(_render_switch_frame(*sig))
 
 
 # ---------------------------------------------------------------------------
@@ -3360,6 +3493,22 @@ class KickSessionDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
         ).pack(side="left")
 
+        guide_btn = ctk.CTkButton(
+            hdr,
+            text=t("guide.btn"),
+            width=60,
+            height=28,
+            corner_radius=8,
+            border_width=0,
+            fg_color=p.surface_alt,
+            hover_color=p.card_hover,
+            text_color=p.text_primary,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+            command=lambda: ConnectGuideDialog(self, self.theme_manager, "kick"),
+        )
+        guide_btn.pack(side="right")
+        apply_hover_border(guide_btn, self.theme_manager)
+
         ctk.CTkLabel(
             card,
             text=(
@@ -4076,6 +4225,22 @@ class TwitchSessionDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
         ).pack(side="left")
 
+        guide_btn = ctk.CTkButton(
+            hdr,
+            text=t("guide.btn"),
+            width=60,
+            height=28,
+            corner_radius=8,
+            border_width=0,
+            fg_color=p.surface_alt,
+            hover_color=p.card_hover,
+            text_color=p.text_primary,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+            command=lambda: ConnectGuideDialog(self, self.theme_manager, "twitch"),
+        )
+        guide_btn.pack(side="right")
+        apply_hover_border(guide_btn, self.theme_manager)
+
         ctk.CTkLabel(
             card,
             text=(
@@ -4341,13 +4506,13 @@ class TwitchSessionDialog(ctk.CTkToplevel):
                     cb(raw)
                     return
                 self._set_busy(False)
-                if err and "integrity" in err.lower():
+                # Yeniden giriş önerisi yalnızca jeton gerçekten reddedildiyse işe yarar
+                if err and "geçersiz" not in err:
                     err_text = err
                 else:
-                    detail = f": {err}" if err else ""
                     err_text = (
-                        f"Doğrulama başarısız{detail}. twitch.tv'de giriş yaptığınızdan emin olup "
-                        "oturum kodunu tekrar çalıştırın."
+                        "Twitch bu jetonu kabul etmedi. twitch.tv'de oturumunuzun açık olduğunu kontrol edin, "
+                        "oturum kodunu yeniden çalıştırıp yeni jetonu yapıştırın."
                     )
                 self.status_lbl.configure(
                     text=err_text,
@@ -4361,6 +4526,179 @@ class TwitchSessionDialog(ctk.CTkToplevel):
                 pass
 
         threading.Thread(target=_worker, daemon=True, name="ZenTwitchSessionValidate").start()
+
+
+class ConnectGuideDialog(ctk.CTkToplevel):
+    """Kick veya Twitch hesabını bağlamayı adım adım anlatan pencere."""
+
+    PLATFORMS: dict[str, tuple[str, str, str]] = {
+        "kick": ("Kick", "kick.com", "session_token"),
+        "twitch": ("Twitch", "twitch.tv", "auth-token"),
+    }
+    _WIDTH = 580
+    _WRAP = 440
+
+    def __init__(
+        self,
+        master: Any,
+        theme_manager: ThemeManager,
+        platform: str = "kick",
+        on_connect: Callable[[str], None] | None = None,
+    ) -> None:
+        super().__init__(master)
+        self.theme_manager = theme_manager
+        self._on_connect = on_connect
+        self.platform = platform if platform in self.PLATFORMS else "kick"
+
+        self.withdraw()
+        self.title(t("guide.title"))
+        self.resizable(False, False)
+        self.transient(master)
+        apply_window_icon(self)
+        p = theme_manager.current
+        self.configure(fg_color=p.bg)
+        theme_manager.apply_win11_titlebar(self)
+
+        self._card = ctk.CTkFrame(self, fg_color=p.card, border_color=p.border, border_width=1, corner_radius=14)
+        self._card.pack(fill="both", expand=True, padx=16, pady=16)
+        ctk.CTkLabel(
+            self._card,
+            text=t("guide.title"),
+            anchor="w",
+            text_color=p.text_primary,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
+        ).pack(fill="x", padx=22, pady=(18, 10))
+
+        self.tabs = ctk.CTkSegmentedButton(
+            self._card,
+            values=[name for name, _site, _cookie in self.PLATFORMS.values()],
+            height=34,
+            corner_radius=INPUT_RADIUS,
+            fg_color=p.surface_alt,
+            unselected_color=p.surface_alt,
+            unselected_hover_color=p.card_hover,
+            selected_color=p.accent,
+            selected_hover_color=p.accent_hover,
+            text_color=p.text_primary,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            command=lambda name: self.show_platform(name.lower()),
+        )
+        self.tabs.pack(fill="x", padx=22, pady=(0, 12))
+
+        self.body = ctk.CTkFrame(self._card, fg_color="transparent")
+        self.body.pack(fill="x", padx=22)
+
+        footer = ctk.CTkFrame(self._card, fg_color="transparent")
+        footer.pack(fill="x", side="bottom", padx=22, pady=(12, 18))
+        close_btn = ctk.CTkButton(
+            footer,
+            text=t("common.close"),
+            width=92,
+            height=40,
+            corner_radius=BTN_RADIUS,
+            border_width=0,
+            fg_color=p.surface_alt,
+            hover_color=p.card_hover,
+            text_color=p.text_primary,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            command=self.destroy,
+        )
+        close_btn.pack(side="left")
+        apply_hover_border(close_btn, theme_manager)
+        self.connect_btn: ctk.CTkButton | None = None
+        if on_connect is not None:
+            self.connect_btn = ctk.CTkButton(
+                footer,
+                text="",
+                width=176,
+                height=40,
+                corner_radius=BTN_RADIUS,
+                border_width=0,
+                fg_color=p.accent,
+                hover_color=p.accent_hover,
+                text_color=p.accent_fg,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
+                command=self._connect,
+            )
+            self.connect_btn.pack(side="right")
+            apply_hover_border(self.connect_btn, theme_manager)
+
+        self.show_platform(self.platform)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.deiconify()
+        self.after(30, self._focus_modal)
+
+    def show_platform(self, platform: str) -> None:
+        self.platform = platform
+        name, site, cookie = self.PLATFORMS[platform]
+        p = self.theme_manager.current
+        self.tabs.set(name)
+        for value, button in self.tabs._buttons_dict.items():
+            button.configure(text_color=p.accent_fg if value == name else p.text_secondary)
+        if self.connect_btn is not None:
+            self.connect_btn.configure(text=t("guide.start", platform=name))
+        for child in self.body.winfo_children():
+            child.destroy()
+
+        def _text(master: Any, key: str, color: str, *, wrap: int = self._WRAP, bold: bool = False) -> ctk.CTkLabel:
+            return ctk.CTkLabel(
+                master,
+                text=t(key, platform=name, site=site, cookie=cookie),
+                anchor="w",
+                justify="left",
+                wraplength=wrap,
+                text_color=color,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold" if bold else "normal"),
+            )
+
+        _text(self.body, "guide.intro", p.text_secondary, wrap=self._WRAP + 40).pack(fill="x", pady=(0, 12))
+        for number in range(1, 6):
+            row = ctk.CTkFrame(self.body, fg_color="transparent")
+            row.pack(fill="x", pady=(0, 8))
+            ctk.CTkLabel(
+                row,
+                text=str(number),
+                width=26,
+                height=26,
+                corner_radius=13,
+                fg_color=p.surface_alt,
+                text_color=p.text_primary,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            ).pack(side="left", anchor="n", padx=(0, 12))
+            _text(row, f"guide.step{number}", p.text_primary).pack(side="left", fill="x", expand=True)
+
+        trouble = ctk.CTkFrame(self.body, fg_color=p.surface, corner_radius=10)
+        trouble.pack(fill="x", pady=(4, 10))
+        _text(trouble, "guide.trouble_title", p.text_primary, bold=True).pack(fill="x", padx=14, pady=(10, 4))
+        _text(trouble, "guide.trouble1", p.text_secondary, wrap=self._WRAP + 10).pack(fill="x", padx=14, pady=(0, 6))
+        _text(trouble, "guide.trouble2", p.text_secondary, wrap=self._WRAP + 10).pack(fill="x", padx=14, pady=(0, 10))
+        _text(self.body, "guide.warning", p.warning, wrap=self._WRAP + 40).pack(fill="x")
+
+        self.update_idletasks()
+        height = int(round(self._card.winfo_reqheight() / get_window_scaling_factor(self))) + 32
+        center_toplevel(self, self.master, self._WIDTH, height)
+
+    def _connect(self) -> None:
+        callback, platform = self._on_connect, self.platform
+        self.destroy()
+        if callback is not None:
+            callback(platform)
+
+    def _focus_modal(self) -> None:
+        try:
+            if self.winfo_exists():
+                self.grab_set()
+                self.focus_set()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        parent = self.master
+        super().destroy()
+        # Rehber bir bağlama penceresinden açıldıysa klavye ve fare yeniden o pencereye döner
+        if isinstance(parent, ctk.CTkToplevel) and parent.winfo_exists():
+            parent.grab_set()
+            parent.focus_set()
 
 
 # ---------------------------------------------------------------------------

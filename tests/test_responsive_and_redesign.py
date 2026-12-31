@@ -310,7 +310,7 @@ def test_topbar_settings_gear_and_sidebar_add_drawer(db) -> None:
         root.update()
         assert sb._add_drawer_open is True
         assert int(sb.sb_add_btn.cget("border_width")) == 0
-        assert sb.sb_add_drawer.winfo_manager() == "grid"
+        assert sb.sb_add_drawer.winfo_manager() == "place"
 
         # Kanal ekleyince DB'ye kaydedilmeli ve kutu kapanmalı
         sb.sb_add_entry.insert(0, "TestKanal")
@@ -526,9 +526,29 @@ def test_mini_player_top_left_drag_clamp_and_seamless_return(db) -> None:
         assert pv._mini_hud.is_shown is False
 
         # 2. Serbest sürükleme ve ekran dışına çıkmayan sınır kontrolü
+        # Sürüklerken tuşlar gizlenmez, her adımda oynatıcıyla aynı yerde durur
+        pv._set_mini_hud_visible(True)
+        hud = pv._mini_hud
         pv._on_mini_drag_start(SimpleNamespace(x_root=100, y_root=100))
-        pv._on_mini_drag_motion(SimpleNamespace(x_root=360, y_root=280))
+        for x_root, y_root in ((180, 150), (300, 220), (360, 280)):
+            pv._on_mini_drag_motion(SimpleNamespace(x_root=x_root, y_root=y_root))
+            assert hud.is_shown is True
+            assert hud._last_geom[:2] == (pv.video_holder.winfo_rootx(), pv.video_holder.winfo_rooty())
+        root.winfo_viewable = lambda: 1  # Test penceresi gizlidir; görünür sayılmazsa tuşlar haklı olarak kapanır
+        pv._poll_mini_hover()
+        assert hud.is_shown is True
+        del root.winfo_viewable
         pv._on_mini_drag_end(SimpleNamespace())
+
+        # Gizliyken yeri değişen oynatıcıda tuşlar açılmadan önce yeni yere konur
+        hud.hide()
+        placed: list[bool] = []
+        original_sync = hud.sync_geometry
+        hud.sync_geometry = lambda *a, **kw: (placed.append(hud.is_shown), original_sync(*a, **kw))[1]
+        hud.show_for(pv.video_holder)
+        assert placed[0] is False
+        del hud.sync_geometry
+        hud.hide()
         sc = pv._mini_scaling()
         expected_x = float(pv._MINI_MARGIN) + (260.0 / sc)
         expected_y = float(pv._MINI_MARGIN) + (180.0 / sc)
@@ -667,6 +687,11 @@ def test_settings_redesign_info_buttons_and_all_features_preserved(db) -> None:
             ),
         )
         sv.pack(fill="both", expand=True)
+        root.update()
+
+        # Genel sekmesi yalnızca başlıklarla açılır; bölümler tıklanınca kurulur
+        assert all(not s.is_open and s._clip.winfo_height() == 1 for s in sv._sections.values())
+        sv.ensure_general_sections()
         root.update()
 
         # Tüm (i) bilgi düğmeleri başlangıçta soluk olmalı ve hover'da büyümeden parlamalı
@@ -992,7 +1017,7 @@ def test_twitch_session_follow_sync_and_import_parser(db) -> None:
     with pytest.raises(ProviderApiError) as int_exc:
         prov.get_followed_channels_with_session("good-tok", raise_on_error=True)
     assert "Client-Integrity" in str(int_exc.value)
-    assert "Listeden İçe Aktar" in str(int_exc.value)
+    assert "Takip Listesini Aktar" in str(int_exc.value)
 
     # Resmi oauth2/validate + Helix yolu geçerli client_id/user_id dönerse öncelikli kullanılmalı
     helix_calls: list[str] = []
@@ -1069,6 +1094,7 @@ def test_twitch_session_follow_sync_and_import_parser(db) -> None:
         sv = SettingsView(root, fake_app)  # type: ignore[arg-type]
         sv.pack(fill="both", expand=True)
         root.update()
+        sv.ensure_general_sections()
         tw_refs = sv._follow_cards["twitch"]
         assert tw_refs["session_btn"] is not None
         assert tw_refs["import_btn"] is not None

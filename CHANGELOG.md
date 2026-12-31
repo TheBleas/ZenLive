@@ -4,6 +4,43 @@ All notable changes to **ZenLive** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release installers are published on [GitHub Releases](https://github.com/TheBleas/ZenLive/releases).
 
+## [v1.0.3] - 2026-12-31
+
+### Added
+
+- **Forest Night**, **Espresso**, **Plum Velvet**, and **Sandstone** themes, bringing the total to nine.
+- **How to connect** guide in **Settings > General > Follow Lists** and in both session dialogs, with Kick and Twitch steps in all ten languages.
+- App-window fullscreen on `F11`. Press it again to return to the previous window size.
+- Right-click menu with copy and paste in every text box. Hidden session tokens cannot be copied.
+- Middle-click on a channel or VOD to open it in a background tab. Left-click opens it in the current tab.
+- VOD lists open in their own tab in the stream tab bar and are restored after a restart.
+- Short transitions between screens, settings tabs, and themes.
+
+### Changed
+
+- `F11` no longer puts the stream itself in fullscreen. Use `f`, a double-click on the video, or the player button.
+- **AI Sharp** and **AI Ultra** now sharpen in two passes, and the other sharpening profiles are stronger, so the steps are easier to tell apart.
+- Image profiles are listed for the selected monitor resolution and ordered by GPU load.
+- Home cards show the live channel count and no longer show the saved channel total.
+- **Settings > General** is split into sections that open on click, and its switches match the ones in **Notifications**.
+- Live status checks redraw only the channels that changed.
+- Darker stream tabs, poll, pinned message, and message box surfaces, adjusted for each theme.
+- The VOD screen follows the active theme and no longer has a link box or its **Open** and **Close** buttons.
+- The sidebar button in the player has no frame and glows on hover.
+
+### Fixed
+
+- Seeking on a live stream while its recording was still loading was ignored. The position is now applied once the recording opens.
+- Returning to live within two minutes of seeking back reuses the running stream and skips resolving it again.
+- Twitch follow sync could reject a valid `auth-token` because Twitch returned an empty list. ZenLive now uses the query from the Twitch website first and shows the reason if it fails.
+- AI profiles did not run when the video was shown close to its own size.
+- The Kick list in **Notifications** could stop loading partway.
+- Adding or removing a channel now updates **Notifications** right away, and removing a channel clears its mute setting.
+- The player status label, loading text, empty tab bar text, and **Clip** button follow the selected language.
+- Mini player buttons stay on the player while it is dragged.
+- The past broadcast count on the VOD screen was cut off.
+- Switch edges are smooth on high-DPI displays.
+
 ## [v1.0.2] - 2026-12-30
 
 ### Added
@@ -35,5 +72,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Windows DPAPI (`CryptProtectData`) encryption for locally stored tokens and cookies in SQLite, plus five themes and ten interface languages.
 - Windows installer (`ZenLive_Setup.exe`) bundling portable `Streamlink` and `libmpv-2.dll`, SHA-256 verification (`SHA256SUMS.txt`), and GitHub Actions CI.
 
+[v1.0.3]: https://github.com/TheBleas/ZenLive/compare/v1.0.2...v1.0.3
 [v1.0.2]: https://github.com/TheBleas/ZenLive/compare/v1.0.1...v1.0.2
 [v1.0.1]: https://github.com/TheBleas/ZenLive/releases/tag/v1.0.1

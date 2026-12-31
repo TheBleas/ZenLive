@@ -17,6 +17,94 @@ __all__ = [
     "scaled_tk_font_px",
 ]
 
+_WIN32_READY: bool = False
+_USER32: Any = None
+_SHCORE: Any = None
+_MONITORINFO: Any = None
+_DEVMODEW: Any = None
+
+if sys.platform == "win32":
+    try:
+        from ctypes import wintypes as _wintypes
+
+        class _MONITORINFO(ctypes.Structure):  # type: ignore[no-redef]
+            _fields_ = [
+                ("cbSize", _wintypes.DWORD),
+                ("rcMonitor", _wintypes.RECT),
+                ("rcWork", _wintypes.RECT),
+                ("dwFlags", _wintypes.DWORD),
+            ]
+
+        class _DEVMODEW(ctypes.Structure):  # type: ignore[no-redef]
+            _fields_ = [
+                ("dmDeviceName", ctypes.c_wchar * 32),
+                ("dmSpecVersion", _wintypes.WORD),
+                ("dmDriverVersion", _wintypes.WORD),
+                ("dmSize", _wintypes.WORD),
+                ("dmDriverExtra", _wintypes.WORD),
+                ("dmFields", _wintypes.DWORD),
+                ("dmPositionX", ctypes.c_long),
+                ("dmPositionY", ctypes.c_long),
+                ("dmDisplayOrientation", _wintypes.DWORD),
+                ("dmDisplayFixedOutput", _wintypes.DWORD),
+                ("dmColor", ctypes.c_short),
+                ("dmDuplex", ctypes.c_short),
+                ("dmYResolution", ctypes.c_short),
+                ("dmTTOption", ctypes.c_short),
+                ("dmCollate", ctypes.c_short),
+                ("dmFormName", ctypes.c_wchar * 32),
+                ("dmLogPixels", _wintypes.WORD),
+                ("dmBitsPerPel", _wintypes.DWORD),
+                ("dmPelsWidth", _wintypes.DWORD),
+                ("dmPelsHeight", _wintypes.DWORD),
+                ("dmDisplayFlags", _wintypes.DWORD),
+                ("dmDisplayFrequency", _wintypes.DWORD),
+                ("dmICMMethod", _wintypes.DWORD),
+                ("dmICMIntent", _wintypes.DWORD),
+                ("dmMediaType", _wintypes.DWORD),
+                ("dmDitherType", _wintypes.DWORD),
+                ("dmReserved1", _wintypes.DWORD),
+                ("dmReserved2", _wintypes.DWORD),
+                ("dmPanningWidth", _wintypes.DWORD),
+                ("dmPanningHeight", _wintypes.DWORD),
+            ]
+
+        _USER32 = ctypes.WinDLL("user32", use_last_error=True)
+        _USER32.GetAncestor.argtypes = [_wintypes.HWND, _wintypes.UINT]
+        _USER32.GetAncestor.restype = _wintypes.HWND
+
+        _USER32.MonitorFromWindow.argtypes = [_wintypes.HWND, _wintypes.DWORD]
+        _USER32.MonitorFromWindow.restype = _wintypes.HMONITOR
+
+        _USER32.MonitorFromPoint.argtypes = [_wintypes.POINT, _wintypes.DWORD]
+        _USER32.MonitorFromPoint.restype = _wintypes.HMONITOR
+
+        _USER32.GetMonitorInfoW.argtypes = [_wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+        _USER32.GetMonitorInfoW.restype = _wintypes.BOOL
+
+        _USER32.EnumDisplaySettingsW.argtypes = [
+            _wintypes.LPCWSTR,
+            _wintypes.DWORD,
+            ctypes.POINTER(_DEVMODEW),
+        ]
+        _USER32.EnumDisplaySettingsW.restype = _wintypes.BOOL
+
+        try:
+            _SHCORE = ctypes.WinDLL("shcore", use_last_error=True)
+            _SHCORE.GetDpiForMonitor.argtypes = [
+                _wintypes.HMONITOR,
+                ctypes.c_int,
+                ctypes.POINTER(_wintypes.UINT),
+                ctypes.POINTER(_wintypes.UINT),
+            ]
+            _SHCORE.GetDpiForMonitor.restype = ctypes.c_long
+        except Exception:
+            _SHCORE = None
+
+        _WIN32_READY = True
+    except Exception:
+        _WIN32_READY = False
+
 
 def get_widget_scaling_factor(widget: Any) -> float:
     """CustomTkinter bileşen ölçeğini (fallback 1.0) güvenli biçimde döner."""
@@ -52,68 +140,39 @@ def get_monitor_physical_work_area(
     """Pencerenin (veya noktanın) bulunduğu monitörün fiziksel çalışma alanını (x, y, w, h, scale) döner."""
     scale = get_window_scaling_factor(window)
 
-    if sys.platform == "win32":
+    if sys.platform == "win32" and _WIN32_READY and _USER32 is not None and _MONITORINFO is not None:
         try:
             from ctypes import wintypes
 
-            class MONITORINFO(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", wintypes.DWORD),
-                    ("rcMonitor", wintypes.RECT),
-                    ("rcWork", wintypes.RECT),
-                    ("dwFlags", wintypes.DWORD),
-                ]
-
-            u32 = ctypes.windll.user32
-            get_anc = u32.GetAncestor
-            get_anc.argtypes = [wintypes.HWND, wintypes.UINT]
-            get_anc.restype = wintypes.HWND
-
-            mon_from_win = u32.MonitorFromWindow
-            mon_from_win.argtypes = [wintypes.HWND, wintypes.DWORD]
-            mon_from_win.restype = wintypes.HMONITOR
-
-            mon_from_pt = u32.MonitorFromPoint
-            mon_from_pt.argtypes = [wintypes.POINT, wintypes.DWORD]
-            mon_from_pt.restype = wintypes.HMONITOR
-
-            get_mon_info = u32.GetMonitorInfoW
-            get_mon_info.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
-            get_mon_info.restype = wintypes.BOOL
-
             if point is not None:
-                hmon = mon_from_pt(wintypes.POINT(int(point[0]), int(point[1])), wintypes.DWORD(2))
+                hmon = _USER32.MonitorFromPoint(
+                    wintypes.POINT(int(point[0]), int(point[1])),
+                    wintypes.DWORD(2),
+                )
             else:
                 hwnd = int(window.winfo_id())
-                root_hwnd = int(get_anc(wintypes.HWND(hwnd), wintypes.UINT(2)) or 0) or hwnd
-                hmon = mon_from_win(wintypes.HWND(root_hwnd), wintypes.DWORD(2))
+                root_hwnd = int(_USER32.GetAncestor(wintypes.HWND(hwnd), wintypes.UINT(2)) or 0) or hwnd
+                hmon = _USER32.MonitorFromWindow(wintypes.HWND(root_hwnd), wintypes.DWORD(2))
 
             dpi_scale = scale
-            try:
-                get_dpi = ctypes.windll.shcore.GetDpiForMonitor
-                get_dpi.argtypes = [
-                    wintypes.HMONITOR,
-                    ctypes.c_int,
-                    ctypes.POINTER(wintypes.UINT),
-                    ctypes.POINTER(wintypes.UINT),
-                ]
-                get_dpi.restype = ctypes.c_long
-                x_dpi = wintypes.UINT()
-                y_dpi = wintypes.UINT()
-                res = get_dpi(
-                    hmon,
-                    0,
-                    ctypes.byref(x_dpi),
-                    ctypes.byref(y_dpi),
-                )
-                if res == 0 and x_dpi.value > 0:
-                    dpi_scale = max(0.5, float(x_dpi.value + y_dpi.value) / 192.0)
-            except Exception:
-                pass
+            if hmon and _SHCORE is not None:
+                try:
+                    x_dpi = wintypes.UINT()
+                    y_dpi = wintypes.UINT()
+                    res = _SHCORE.GetDpiForMonitor(
+                        hmon,
+                        0,
+                        ctypes.byref(x_dpi),
+                        ctypes.byref(y_dpi),
+                    )
+                    if res == 0 and x_dpi.value > 0:
+                        dpi_scale = max(0.5, float(x_dpi.value + y_dpi.value) / 192.0)
+                except Exception:
+                    pass
 
-            mi = MONITORINFO()
-            mi.cbSize = ctypes.sizeof(MONITORINFO)
-            if hmon and get_mon_info(hmon, ctypes.byref(mi)):
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if hmon and _USER32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
                 wr = mi.rcWork
                 phys_w = max(320, int(wr.right - wr.left))
                 phys_h = max(240, int(wr.bottom - wr.top))
@@ -142,53 +201,15 @@ def get_monitor_logical_work_area(window: tk.Misc) -> tuple[int, int, int, int, 
 
 def detect_primary_monitor_specs() -> tuple[str, str]:
     """Birincil monitörün mevcut çözünürlük ('1080p'/'1440p'/'2160p') ve yenileme hızını ('60'/'144'/'240') algılar."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not _WIN32_READY or _USER32 is None or _DEVMODEW is None:
         return "1080p", "144"
     try:
         from ctypes import wintypes
 
-        class _DEVMODEW(ctypes.Structure):
-            _fields_ = [
-                ("dmDeviceName", ctypes.c_wchar * 32),
-                ("dmSpecVersion", wintypes.WORD),
-                ("dmDriverVersion", wintypes.WORD),
-                ("dmSize", wintypes.WORD),
-                ("dmDriverExtra", wintypes.WORD),
-                ("dmFields", wintypes.DWORD),
-                ("dmPositionX", ctypes.c_long),
-                ("dmPositionY", ctypes.c_long),
-                ("dmDisplayOrientation", wintypes.DWORD),
-                ("dmDisplayFixedOutput", wintypes.DWORD),
-                ("dmColor", ctypes.c_short),
-                ("dmDuplex", ctypes.c_short),
-                ("dmYResolution", ctypes.c_short),
-                ("dmTTOption", ctypes.c_short),
-                ("dmCollate", ctypes.c_short),
-                ("dmFormName", ctypes.c_wchar * 32),
-                ("dmLogPixels", wintypes.WORD),
-                ("dmBitsPerPel", wintypes.DWORD),
-                ("dmPelsWidth", wintypes.DWORD),
-                ("dmPelsHeight", wintypes.DWORD),
-                ("dmDisplayFlags", wintypes.DWORD),
-                ("dmDisplayFrequency", wintypes.DWORD),
-                ("dmICMMethod", wintypes.DWORD),
-                ("dmICMIntent", wintypes.DWORD),
-                ("dmMediaType", wintypes.DWORD),
-                ("dmDitherType", wintypes.DWORD),
-                ("dmReserved1", wintypes.DWORD),
-                ("dmReserved2", wintypes.DWORD),
-                ("dmPanningWidth", wintypes.DWORD),
-                ("dmPanningHeight", wintypes.DWORD),
-            ]
-
-        enum_settings = ctypes.windll.user32.EnumDisplaySettingsW
-        enum_settings.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DEVMODEW)]
-        enum_settings.restype = wintypes.BOOL
-
         dm = _DEVMODEW()
         dm.dmSize = ctypes.sizeof(_DEVMODEW)
         # ENUM_CURRENT_SETTINGS = -1 (DWORD: 0xFFFFFFFF)
-        if enum_settings(None, wintypes.DWORD(0xFFFFFFFF), ctypes.byref(dm)):
+        if _USER32.EnumDisplaySettingsW(None, wintypes.DWORD(0xFFFFFFFF), ctypes.byref(dm)):
             h = int(dm.dmPelsHeight or 0)
             hz = int(dm.dmDisplayFrequency or 0)
             if h >= 2000:

@@ -1238,6 +1238,7 @@ class MediaCache:
         age_text: str,
         resume_ratio: float = 0.0,
         cache_tag: str = "",
+        corner_radius: int = 0,
     ) -> ctk.CTkImage:
         w = max(80, int(width))
         h = max(45, int(height))
@@ -1253,6 +1254,7 @@ class MediaCache:
             views_text,
             age_text,
             round(r_ratio, 2),
+            int(corner_radius),
         )
 
         def _build() -> Image.Image:
@@ -1352,7 +1354,15 @@ class MediaCache:
                 odraw.rectangle((0, hi_h - bar_h, int(hi_w * r_ratio), hi_h), fill=bar_col)
 
             composed = Image.alpha_composite(base, overlay)
-            return composed.resize((hi_w, hi_h), Image.Resampling.LANCZOS)
+            if corner_radius > 0:
+                mask = Image.new("L", (hi_w * 2, hi_h * 2), 0)
+                ImageDraw.Draw(mask).rounded_rectangle(
+                    (0, 0, hi_w * 2 - 1, hi_h * 2 - 1),
+                    radius=int(corner_radius) * 4,
+                    fill=255,
+                )
+                composed.putalpha(mask.resize((hi_w, hi_h), Image.Resampling.LANCZOS))
+            return composed
 
         return self._get_or_build_ctk(key, _build, (w, h))
 

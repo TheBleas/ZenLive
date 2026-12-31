@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import sys
 import tkinter as tk
 from unittest import mock
 
@@ -9,9 +11,11 @@ import customtkinter as ctk
 import pytest
 
 from auth.platform_oauth import KickOAuthManager, TwitchOAuthManager
+from core.display import detect_primary_monitor_specs, get_monitor_physical_work_area
 from core.i18n import set_language
 from themes.theme_manager import ThemeManager
 from ui.player.chat_pane import _ChatPaneMixin
+from ui.player.fullscreen import _Win32FullscreenState
 from ui.player.settings_popover import _PlayerSettingsPopover
 
 
@@ -143,3 +147,84 @@ def test_chat_sending_ui_and_write_scopes_removed() -> None:
     assert hasattr(_ChatPaneMixin, "_is_chat_input_enabled")
     assert "chat:edit" not in TwitchOAuthManager.SCOPES
     assert "chat:write" not in KickOAuthManager.SCOPES
+
+
+def test_win32_fullscreen_from_zoomed_after_display_calls() -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows'a özgü tam ekran testi")
+    from ctypes import wintypes
+
+    root = ctk.CTk()
+    fs = _Win32FullscreenState()
+    try:
+        root.geometry("900x600+80+80")
+        root.update()
+        # get_monitor_physical_work_area ve detect_primary_monitor_specs çağrıları
+        # GetMonitorInfoW argtypes çakışması yaratmamalı
+        for _ in range(2):
+            get_monitor_physical_work_area(root)
+            detect_primary_monitor_specs()
+
+        root.state("zoomed")
+        root.update()
+
+        hwnd = fs._top_hwnd(root)
+        assert fs._IsZoomed(hwnd)
+
+        fs.enter(root)
+        root.update()
+        assert fs.active is True
+        assert fs._used_tk_fallback is False
+        assert not fs._IsZoomed(hwnd)
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u32.GetClientRect.restype = wintypes.BOOL
+        wr = wintypes.RECT()
+        cr = wintypes.RECT()
+        fs._GetWindowRect(hwnd, ctypes.byref(wr))
+        u32.GetClientRect(hwnd, ctypes.byref(cr))
+        assert (wr.right - wr.left) == (cr.right - cr.left)
+        assert (wr.bottom - wr.top) == (cr.bottom - cr.top)
+
+        fs.leave(root)
+        root.update()
+        assert fs.active is False
+        assert fs._IsZoomed(hwnd)
+    finally:
+        try:
+            fs.leave(root)
+        except Exception:
+            pass
+        root.destroy()
+
+
+def test_tk_fallback_fullscreen_clears_and_restores_zoomed() -> None:
+    root = ctk.CTk()
+    fs = _Win32FullscreenState()
+    try:
+        root.geometry("800x500+100+100")
+        root.update()
+        root.state("zoomed")
+        root.update()
+
+        fs._win32_ready = False
+        with mock.patch.object(root, "attributes") as mock_attrs:
+            fs.enter(root)
+            assert fs.active is True
+            assert fs._used_tk_fallback is True
+            assert fs._tk_fallback_was_zoomed is True
+            assert str(root.state()).lower() != "zoomed"
+            mock_attrs.assert_called_with("-fullscreen", True)
+
+            fs.leave(root)
+            assert fs.active is False
+            assert fs._used_tk_fallback is False
+            mock_attrs.assert_called_with("-fullscreen", False)
+            assert str(root.state()).lower() == "zoomed"
+    finally:
+        try:
+            fs.leave(root)
+        except Exception:
+            pass
+        root.destroy()

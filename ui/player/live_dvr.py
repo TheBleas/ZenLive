@@ -42,6 +42,8 @@ class _LiveDvrMixin:
 
     _LOCAL_BUFFER_SAFE_MARGIN_SEC: float = 12.0
     _SEEK_HOLD_SEC: float = 1.6
+    # Kayda geçince canlı akış bu süre açık kalır; CANLI düğmesi yeniden bağlanmayı beklemez
+    _LIVE_WARM_SEC: float = 120.0
 
     def _get_active_live_tab(self) -> Any:
         if not self._active_tab_id:
@@ -215,6 +217,102 @@ class _LiveDvrMixin:
                 name=f"ZenStopLive-{slug[:12]}",
             )
 
+    def _keep_live_stream_warm(self, tab: Any) -> None:
+        """Kayıttan izlerken canlı proxy'yi kısa süre açık tutar, süre dolunca kapatır."""
+        tab.live_warm_seq += 1
+        seq = tab.live_warm_seq
+        if not str(tab.resolved_url or "").startswith("http://127.0.0.1"):
+            self._stop_tab_live_stream_proxy(tab)
+            return
+
+        def _expire() -> None:
+            if tab.live_warm_seq != seq or tab not in self._stream_tabs:
+                return
+            tab.live_warm_until = 0.0
+            if bool(tab.dvr_mode):
+                self._stop_tab_live_stream_proxy(tab)
+
+        tab.live_warm_until = time.monotonic() + self._LIVE_WARM_SEC
+        tab.live_warm_quality = self._resolve_quality_spec(tab, tab.quality)
+        self.after(int(self._LIVE_WARM_SEC * 1000), _expire)
+
+    def _take_warm_live_stream(self, tab: Any, quality_spec: str) -> StreamResult | None:
+        """Hâlâ veri akıtan canlı proxy varsa adresini döner; yoksa None."""
+        warm = time.monotonic() < float(tab.live_warm_until) and tab.live_warm_quality == quality_spec
+        tab.live_warm_seq += 1
+        tab.live_warm_until = 0.0
+        if not warm or tab.channel is None:
+            return None
+        check = getattr(self.app.registry.get(tab.platform), "is_stream_proxy_active", None)
+        if not callable(check) or not check(tab.channel.channel_slug):
+            return None
+        return StreamResult(
+            ok=True,
+            platform=tab.platform,
+            channel_slug=tab.channel.channel_slug,
+            url=tab.resolved_url,
+            quality=quality_spec,
+            is_vod=False,
+            headers={"Referer": tab.resolved_ref, "raw_url": tab.raw_stream_url},
+        )
+
+    def _prefetch_live_dvr(self) -> None:
+        """Etkin sekmenin kayıt adresini önceden çözer; adres hazırsa veya çözülüyorsa bir şey yapmaz."""
+        tab = self._get_active_live_tab()
+        if tab is None or tab.dvr_mode or tab.dvr_transitioning or tab.dvr_prefetch is not None:
+            return
+        info = tab.dvr_info
+        provider = self.app.registry.get(tab.platform)
+        if provider is None or info is None or not info.available:
+            return
+        quality = self._resolve_quality_spec(tab, tab.quality)
+        if tab.dvr_resolved_url and tab.dvr_resolved_quality == quality:
+            return
+        job: dict[str, Any] = {"quality": quality, "waiter": None}
+        tab.dvr_prefetch = job
+        tab_id = tab.tab_id
+
+        def _worker() -> None:
+            try:
+                res = provider.resolve_live_dvr_url(info, quality=quality)
+            except Exception as exc:
+                _log.debug("Canlı kayıt önceden çözülemedi (%s): %s", tab_id, exc)
+                res = StreamResult(
+                    ok=False,
+                    platform=tab.platform,
+                    channel_slug=info.channel_slug,
+                    quality=quality,
+                    is_vod=False,
+                    is_live_dvr=True,
+                    error=f"DVR akışı çözümlenemedi: {exc}",
+                )
+            self.app.call_ui(lambda: _apply(res))
+
+        def _apply(res: StreamResult) -> None:
+            if tab.dvr_prefetch is job:
+                tab.dvr_prefetch = None
+            if job["waiter"] is not None:
+                self._on_dvr_resolved_ui(tab_id, job["waiter"], res, quality)
+                return
+            if not res.ok or not res.url:
+                return
+            usable = (
+                tab in self._stream_tabs
+                and tab.dvr_info is info
+                and not tab.dvr_mode
+                and not tab.dvr_resolved_url
+                and self._resolve_quality_spec(tab, tab.quality) == quality
+            )
+            if not usable:
+                self._stop_orphan_dvr_proxy(res.platform, res.url)
+                return
+            tab.dvr_resolved_url = res.url
+            tab.dvr_resolved_ref = str(res.headers.get("Referer", "") or "")
+            tab.dvr_raw_url = str(res.headers.get("raw_url", "") or "")
+            tab.dvr_resolved_quality = quality
+
+        self.app.run_bg(_worker, name=f"ZenDvrPrefetch-{info.channel_slug[:12]}")
+
     def _fallback_to_local_buffer_start(self, tab: Any, message: str) -> None:
         player = getattr(tab, "player", None)
         if player is not None:
@@ -278,7 +376,7 @@ class _LiveDvrMixin:
                 tab.dvr_eof_recoveries = 0
                 tab.seek_hold_pos = target
                 tab.seek_hold_until = time.monotonic() + 2.5
-                self._stop_tab_live_stream_proxy(tab)
+                self._keep_live_stream_warm(tab)
                 if tab.tab_id == self._active_tab_id:
                     self._player_ui_cache.clear()
                     self._flush_player_state_ui()
@@ -304,6 +402,11 @@ class _LiveDvrMixin:
 
         if tab_id == self._active_tab_id:
             self.app.toast.show("Geri sarma (DVR) yükleniyor...", kind="info", duration_ms=1800)
+
+        prefetch = getattr(tab, "dvr_prefetch", None)
+        if prefetch is not None and prefetch["quality"] == cur_q:
+            prefetch["waiter"] = req_id
+            return
 
         def _worker() -> None:
             try:
@@ -407,7 +510,7 @@ class _LiveDvrMixin:
         tab.dvr_eof_recoveries = 0
         tab.seek_hold_pos = final_target
         tab.seek_hold_until = time.monotonic() + 2.5
-        self._stop_tab_live_stream_proxy(tab)
+        self._keep_live_stream_warm(tab)
 
         if is_active:
             self._player_ui_cache.clear()
@@ -446,7 +549,13 @@ class _LiveDvrMixin:
         slug = ch.channel_slug
         tab_id = tab.tab_id
 
+        warm = self._take_warm_live_stream(tab, q_spec)
+        if warm is not None:
+            self._on_live_restored_ui(tab_id, req_id, warm)
+            return
+
         if tab_id == self._active_tab_id:
+            self._flush_player_state_ui()
             self.app.toast.show("Canlı uca dönülüyor...", kind="info", duration_ms=1600)
 
         def _worker() -> None:
@@ -786,6 +895,11 @@ class _LiveDvrMixin:
             behind = max(0.0, live_elapsed - cur_pos)
             at_live = False
             slider_val = cur_pos
+        elif transitioning:
+            # Canlı akış yeniden açılırken çubuk ve CANLI düğmesi tıklamaya hemen yanıt verir
+            cur_pos = slider_val = live_elapsed
+            behind = 0.0
+            at_live = True
         elif in_dvr:
             if state.position is not None and state.position >= 0.0:
                 cur_pos = max(0.0, min(live_elapsed, float(state.position)))

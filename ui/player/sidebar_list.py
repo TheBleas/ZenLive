@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 import customtkinter as ctk
 
@@ -19,9 +19,11 @@ from assets.logo_assets import (
     get_plus_icon,
     get_refresh_icon,
 )
+from core.display import get_widget_scaling_factor
 from core.i18n import get_language, t
 from core.models import ChannelInfo, VodInfo
 from themes.theme_manager import ThemePalette
+from ui.motion import animations_enabled
 from ui.player.chat_pane import _supports_kwarg
 from ui.widgets import (
     BTN_RADIUS,
@@ -63,6 +65,7 @@ class _SidebarChannelList(ctk.CTkFrame):
         on_play_channel: Any,
         on_open_vods: Any,
         on_open_new_tab: Any,
+        on_open_vods_new_tab: Any = None,
         on_remove_channel: Any = None,
     ) -> None:
         palette = theme_manager.current
@@ -73,6 +76,7 @@ class _SidebarChannelList(ctk.CTkFrame):
         self._on_play_channel = on_play_channel
         self._on_open_vods = on_open_vods
         self._on_open_new_tab = on_open_new_tab
+        self._on_open_vods_new_tab = on_open_vods_new_tab
         self._on_remove_channel = on_remove_channel
 
         self._channels: list[ChannelInfo] = []
@@ -235,17 +239,7 @@ class _SidebarChannelList(ctk.CTkFrame):
             plat,
             palette.id,
             get_language(),
-            tuple(
-                (
-                    c.key,
-                    bool(c.is_live),
-                    int(c.viewer_count or 0),
-                    c.category,
-                    c.display_name,
-                    c.avatar_url or "",
-                )
-                for c in channels
-            ),
+            tuple(self._row_sig(c) for c in channels),
         )
         if not reset_scroll and new_sig == self._data_sig:
             if active_key != self._active_key:
@@ -258,6 +252,7 @@ class _SidebarChannelList(ctk.CTkFrame):
             return
 
         plat_or_theme_changed = plat != self._platform_id or palette.id != self._palette.id
+        same_look = self._data_sig is not None and self._data_sig[:3] == new_sig[:3]
         self._platform_id = plat
         self._channels = list(channels)
         self._active_key = active_key
@@ -272,7 +267,35 @@ class _SidebarChannelList(ctk.CTkFrame):
             self._hover_on_name = False
             self._hover_on_delete = False
             self._set_cursor("")
-        self._sync_viewport(full_reset=True)
+        if reset_scroll or not same_look:
+            self._sync_viewport(full_reset=True)
+            return
+        self._drop_changed_rows()
+        self._sync_viewport(full_reset=False)
+
+    @staticmethod
+    def _row_sig(ch: ChannelInfo) -> tuple[Any, ...]:
+        return (
+            ch.key,
+            bool(ch.is_live),
+            int(ch.viewer_count or 0),
+            ch.category,
+            ch.display_name,
+            ch.avatar_url or "",
+        )
+
+    def _drop_changed_rows(self) -> None:
+        """Yeni veride farklılaşan satırları siler; değişmeyen satırların çizimi yerinde kalır."""
+        for idx in list(self._rendered_rows):
+            entry = self._rendered_rows[idx]
+            if idx < len(self._channels) and self._row_sig(self._channels[idx]) == entry["sig"]:
+                entry["ch"] = self._channels[idx]
+                self._apply_row_visual_state(idx)
+                continue
+            self.canvas.delete(entry["tag"])
+            del self._rendered_rows[idx]
+            self._row_name_boxes.pop(idx, None)
+            self._row_del_boxes.pop(idx, None)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
@@ -513,11 +536,14 @@ class _SidebarChannelList(ctk.CTkFrame):
             self._on_play_channel(ch)
 
     def _on_middle_click(self, event: tk.Event) -> None:
-        idx, _on_name, on_delete = self._hit_test(float(event.x), float(event.y))
+        idx, on_name, on_delete = self._hit_test(float(event.x), float(event.y))
         if on_delete or idx < 0 or idx >= len(self._channels):
             return
         ch = self._channels[idx]
-        if ch.is_live:
+        if on_name or not ch.is_live:
+            if self._on_open_vods_new_tab is not None:
+                self._on_open_vods_new_tab(ch)
+        else:
             self._on_open_new_tab(ch)
 
     def _create_row_items(
@@ -757,6 +783,7 @@ class _SidebarChannelList(ctk.CTkFrame):
         self._rendered_rows[idx] = {
             "tag": tag,
             "ch": ch,
+            "sig": self._row_sig(ch),
             "bg_id": bg_id,
             "av_id": av_id,
             "name_id": name_id,
@@ -936,12 +963,14 @@ class _SidebarChannelList(ctk.CTkFrame):
 class _SidebarMixin:
     """PlayerView sol kanal/VOD yan paneli inşa ve etkileşim metotları."""
 
-    _ADD_DRAWER_HEIGHT = 48
-    _ADD_DRAWER_ERR_HEIGHT = 66
+    _ADD_DRAWER_HEIGHT = 46
+    _ADD_DRAWER_ERR_HEIGHT = 62
+    _ADD_DRAWER_OPEN_MS = 260
+    _ADD_DRAWER_CLOSE_MS = 150
 
     def _build_left_sidebar(self) -> None:
         self._add_drawer_open: bool = False
-        self._add_drawer_h: float = 0.0
+        self._add_drawer_p: float = 0.0  # 0: sol kenarın dışında, 1: tamamen açık
         self._add_drawer_anim_id: str | None = None
         self._add_btn_hovered: bool = False
         self._add_btn_hover_p: float = 0.0
@@ -1006,15 +1035,14 @@ class _SidebarMixin:
         self._apply_refresh_btn_visual(0.0)
         attach_tooltip(self.sb_refresh_btn, lambda: t("sidebar.refresh_tooltip"), self.theme_manager)
 
-        # Satır 1: Yumuşak açılır kanal ekleme kutusu (başlangıçta gizli)
+        # Kanal ekleme kutusu: + düğmesinin altındaki sekme satırının üstüne soldan kayar, listeyi itmez
         self.sb_add_drawer = ctk.CTkFrame(
             self.left_sidebar,
-            height=0,
+            height=self._ADD_DRAWER_HEIGHT,
             corner_radius=0,
             fg_color="transparent",
         )
-        self.sb_add_drawer.grid_propagate(False)
-        self.sb_add_drawer.grid_columnconfigure(0, weight=1)
+        self.sb_add_drawer.pack_propagate(False)
 
         self.sb_add_pill = ctk.CTkFrame(
             self.sb_add_drawer,
@@ -1022,7 +1050,7 @@ class _SidebarMixin:
             border_width=1,
             height=38,
         )
-        self.sb_add_pill.pack(fill="x", padx=12, pady=(0, 4))
+        self.sb_add_pill.pack(fill="x", padx=12, pady=(0, 2))
         self.sb_add_pill.pack_propagate(False)
 
         self.sb_add_entry = ctk.CTkEntry(
@@ -1102,6 +1130,7 @@ class _SidebarMixin:
             on_play_channel=self.play_channel,
             on_open_vods=self.open_channel_vods,
             on_open_new_tab=self.open_channel_in_new_tab,
+            on_open_vods_new_tab=self.open_channel_vods_in_new_tab,
             on_remove_channel=self._remove_sidebar_channel,
         )
         self.sb_channel_list.grid(row=0, column=0, sticky="nsew", padx=4, pady=(2, 6))
@@ -1110,9 +1139,7 @@ class _SidebarMixin:
         user = self.app.current_user
         if user is None:
             return
-        self.app.db.remove_channel(user.id, channel.platform, channel.channel_slug)
-        self.app.db.checkpoint()
-        self.app.reload_channels_from_db()
+        self.app.remove_channel(channel)
         self.app.toast.show(f"@{channel.channel_slug} listeden kaldırıldı.", kind="info")
 
     def _apply_add_btn_visual(self, progress: float) -> None:
@@ -1325,53 +1352,61 @@ class _SidebarMixin:
             self.sb_add_err_lbl.configure(text="")
             self.sb_add_pill.configure(border_color=p.border_focus)
             target_h = self._ADD_DRAWER_HEIGHT
-        if self._add_drawer_open and self._add_drawer_anim_id is None:
-            self._add_drawer_h = float(target_h)
-            self.sb_add_drawer.configure(height=target_h)
+        self.sb_add_drawer.configure(height=target_h)
+        if self.sb_add_drawer.winfo_manager():
+            self._place_add_drawer()
 
-    def _animate_add_drawer_height(self, target_h: float, *, hide_after: bool) -> None:
+    def _place_add_drawer(self) -> None:
+        top = self.sb_tab_bar.winfo_y() / get_widget_scaling_factor(self.left_sidebar)
+        self.sb_add_drawer.place(relx=self._add_drawer_p - 1.0, rely=0.0, y=top, anchor="nw", relwidth=1.0)
+
+    def _cancel_add_drawer_anim(self) -> None:
         if self._add_drawer_anim_id:
             try:
                 self.after_cancel(self._add_drawer_anim_id)
             except Exception:
                 pass
             self._add_drawer_anim_id = None
-        if not self.winfo_exists():
-            return
-        start_h = self._add_drawer_h
-        delta = target_h - start_h
-        if abs(delta) < 1.0:
-            self._add_drawer_h = target_h
-            self.sb_add_drawer.configure(height=int(round(target_h)))
-            if hide_after:
-                self.sb_add_drawer.grid_remove()
-            return
 
-        steps = 8 if not hide_after else 6
-        step_ms = 16
+    def _slide_add_drawer(self, target: float) -> None:
+        """Kutuyu bulunduğu yerden hedefe kaydırır; kapanırken sonunda ekrandan kaldırır."""
+        self._cancel_add_drawer_anim()
+        start = self._add_drawer_p
+        opening = target > start
+        duration = float(self._ADD_DRAWER_OPEN_MS if opening else self._ADD_DRAWER_CLOSE_MS)
+        if not animations_enabled():
+            duration = 0.0
+        last = time.perf_counter()
+        elapsed = 0.0
 
-        def _tick(step: int) -> None:
+        def _tick() -> None:
+            nonlocal last, elapsed
             self._add_drawer_anim_id = None
             if not self.winfo_exists():
                 return
-            t = min(1.0, step / float(steps))
-            eased = (1.0 - (1.0 - t) ** 3) if not hide_after else (t * t)
-            cur_h = target_h if step >= steps else (start_h + delta * eased)
-            self._add_drawer_h = cur_h
-            self.sb_add_drawer.configure(height=max(0, int(round(cur_h))))
-            if step < steps:
-                self._add_drawer_anim_id = self.after(step_ms, lambda s=step + 1: _tick(s))
-            elif hide_after and not self._add_drawer_open:
-                self.sb_add_drawer.grid_remove()
+            now = time.perf_counter()
+            elapsed += min(16.0, (now - last) * 1000.0)  # Geciken kare hareketi sıçratmaz
+            last = now
+            t = 1.0 if duration <= 0 else min(1.0, elapsed / duration)
+            self._add_drawer_p = start + (target - start) * (1.0 - (1.0 - t) ** 3 if opening else t * t)
+            if t >= 1.0:
+                self._add_drawer_p = target
+                if target <= 0.0:
+                    self.sb_add_drawer.place_forget()
+                    return
+            self._place_add_drawer()
+            if t < 1.0:
+                self._add_drawer_anim_id = self.after(10, _tick)
 
-        _tick(1)
+        _tick()
 
     def _open_add_drawer(self) -> None:
         self._add_drawer_open = True
         self._style_add_drawer(self.theme_manager.current)
         self._set_add_drawer_error("")
-        self.sb_add_drawer.grid(row=1, column=0, sticky="ew")
-        self._animate_add_drawer_height(float(self._ADD_DRAWER_HEIGHT), hide_after=False)
+        self.sb_add_drawer.lift()
+        self.sb_right_border.lift()
+        self._slide_add_drawer(1.0)
         self._animate_add_btn_hover(1.0 if self._add_btn_hovered else 0.7)
         self._bind_add_drawer_outside_click()
         try:
@@ -1380,7 +1415,7 @@ class _SidebarMixin:
             pass
 
     def _close_add_drawer(self, *, immediate: bool = False) -> None:
-        was_open = self._add_drawer_open or self.sb_add_drawer.winfo_manager() == "grid"
+        was_open = self._add_drawer_open or bool(self.sb_add_drawer.winfo_manager())
         self._add_drawer_open = False
         self._unbind_add_drawer_outside_click()
         self._set_add_drawer_error("")
@@ -1388,21 +1423,16 @@ class _SidebarMixin:
         if not was_open:
             return
         if immediate:
-            if self._add_drawer_anim_id:
-                try:
-                    self.after_cancel(self._add_drawer_anim_id)
-                except Exception:
-                    pass
-                self._add_drawer_anim_id = None
-            self._add_drawer_h = 0.0
-            self.sb_add_drawer.configure(height=0)
-            self.sb_add_drawer.grid_remove()
+            self._cancel_add_drawer_anim()
+            self._add_drawer_p = 0.0
+            self.sb_add_drawer.place_forget()
             return
-        self._animate_add_drawer_height(0.0, hide_after=True)
+        self._slide_add_drawer(0.0)
 
     def _style_add_drawer(self, palette: ThemePalette) -> None:
         if not hasattr(self, "sb_add_pill"):
             return
+        self.sb_add_drawer.configure(fg_color=self.left_sidebar.cget("fg_color"))
         self.sb_add_pill.configure(
             fg_color=palette.surface_alt if palette.id == "oled_black" else palette.surface,
             border_color=palette.border_focus,
@@ -1460,59 +1490,116 @@ class _SidebarMixin:
         else:
             self.app.toast.show(f"{len(added_slugs)} kanal takip listesine eklendi.", kind="success")
 
-    def _render_sidebar_vods_if_open(self) -> None:
-        if self._vod_panel_open and self._vod_panel_channel is not None and not self._fetched_vods:
-            self.vod_panel.set_vods(self._vod_panel_channel, self._fetched_vods)
-
     def _switch_sidebar_tab(self, tab: str) -> None:
-        if tab == "vods":
-            target = self._vod_panel_channel or (
-                self.active_channel
-                if (self.active_channel and self.active_channel.platform == self.platform_id)
-                else next((c for c in self.app.channels if c.platform == self.platform_id), None)
+        if tab != "vods":
+            self._leave_vod_list_tab()
+            return
+        if self._vod_panel_open:
+            return
+        target = (
+            self.active_channel
+            if (self.active_channel and self.active_channel.platform == self.platform_id)
+            else next((c for c in self.app.channels if c.platform == self.platform_id), None)
+        )
+        if target is None:
+            self.app.toast.show(
+                "Önce soldan bir kanal seçin.",
+                kind="warning",
             )
-            if target is None:
-                self.app.toast.show(
-                    "Önce soldan bir kanal seçin.",
-                    kind="warning",
-                )
+            return
+        self.open_channel_vods(target)
+
+    def _leave_vod_list_tab(self) -> None:
+        """VOD listesi sekmesinden canlı yayına döner: önce sekmenin eski yayını, sonra kanalın kendisi."""
+        tab = next((t for t in self._stream_tabs if t.tab_id == self._active_tab_id), None)
+        if tab is None or not tab.is_vod_list:
+            return
+        by_key = {c.key: c for c in self.app.channels}
+        for candidate in (tab.origin_channel, tab.channel):
+            if candidate is None:
+                continue
+            fresh = by_key.get(candidate.key, candidate)
+            if fresh.is_live:
+                self.play_channel(fresh)
                 return
-            self.open_channel_vods(target)
-        else:
-            self.close_vod_panel()
+        other = next((t for t in self._stream_tabs if not t.is_vod_list), None)
+        if other is not None:
+            self.switch_stream_tab(other.tab_id)
+            return
+        self.app.toast.show(
+            f"{tab.channel.display_name if tab.channel else 'Kanal'} şu an canlı yayında değil.",
+            kind="info",
+            duration_ms=2400,
+        )
 
     def open_channel_vods(self, channel: ChannelInfo) -> None:
-        """Tıklanan kanala ait geçmiş yayınları platforma özel VOD panelinde açar ve canlı sohbeti bağlar."""
-        if self._fs_helper.active:
-            self.exit_fullscreen()
+        """Kanalın geçmiş yayınlarını etkin sekmede açar; liste başka bir sekmede açıksa o sekmeye geçer."""
+        tab_id = self._make_tab_id(channel.platform, channel, None, vod_list=True)
+        if not any(tb.tab_id == tab_id for tb in self._stream_tabs):
+            if self._fs_helper.active:
+                self.exit_fullscreen()
+            prev = next((tb for tb in self._stream_tabs if tb.tab_id == self._active_tab_id), None)
+            origin: ChannelInfo | None = None
+            if prev is not None:
+                origin = prev.origin_channel if prev.is_vod_list else (None if prev.is_vod else prev.channel)
+            self._save_active_tab_state()
+            self._cancel_video_pointer_gesture(restore_speed=True, immediate_hide=True)
+            tab = self._upsert_stream_tab(
+                channel.platform,
+                channel=channel,
+                vod=None,
+                activate=False,
+                replace_active=True,
+                vod_list=True,
+            )
+            tab.origin_channel = origin
+        self.switch_stream_tab(tab_id)
 
-        self._vod_panel_open = True
-        self._vod_panel_channel = channel
-        self._sidebar_tab = "vods"
-
-        desired_key = (channel.key, "")
-        already_connected = (
-            getattr(self, "_chat_target_key", ("", "")) == desired_key
-            and self._chat_handle is not None
-            and self._chat_handle.is_running
-        )
-        if not already_connected:
-            self._connect_chat_for(channel=channel, vod=None)
-        elif hasattr(self, "_update_chat_channel_header"):
-            self._update_chat_channel_header()
-
-        self._style_sidebar_tabs(self.theme_manager.current)
-        self._apply_pane_visibility()
-        self._render_sidebar_channels(force=True)
-
-        self.vod_panel.show_loading(channel)
-        provider = self.app.registry.get(channel.platform)
-        if provider is None:
-            self.vod_panel.set_vods(channel, [])
+    def open_channel_vods_in_new_tab(self, channel: ChannelInfo) -> None:
+        """Kanalın geçmiş yayınlarını etkin sekmeyi değiştirmeden arka planda yeni sekmede açar."""
+        if self._active_tab_id is None:
+            self.open_channel_vods(channel)
             return
+        tab_id = self._make_tab_id(channel.platform, channel, None, vod_list=True)
+        already_open = any(tb.tab_id == tab_id for tb in self._stream_tabs)
+        if not already_open:
+            tab = self._upsert_stream_tab(
+                channel.platform,
+                channel=channel,
+                vod=None,
+                activate=False,
+                vod_list=True,
+            )
+            self._fetch_vod_list(tab)
+        self.app.toast.show(
+            f"{channel.display_name} VOD listesi zaten bir sekmede açık."
+            if already_open
+            else f"{channel.display_name} VOD listesi yeni sekmede açıldı.",
+            kind="info",
+            duration_ms=2400,
+        )
 
-        self._vod_fetch_seq += 1
-        seq = self._vod_fetch_seq
+    def _show_vod_list_tab(self, tab: Any) -> None:
+        """Etkinleşen VOD listesi sekmesinin içeriğini ortak panele yükler."""
+        if tab.channel is None:
+            return
+        if tab.vod_items is not None:
+            self.vod_panel.set_vods(tab.channel, tab.vod_items)
+            return
+        self.vod_panel.show_loading(tab.channel)
+        if not tab.vod_items_loading:
+            self._fetch_vod_list(tab)
+
+    def _fetch_vod_list(self, tab: Any) -> None:
+        channel = tab.channel
+        provider = self.app.registry.get(tab.platform)
+        tab.vod_items_seq += 1
+        seq = tab.vod_items_seq
+        tab_id = tab.tab_id
+        if provider is None or channel is None:
+            self._on_vods_fetched_ui(tab_id, seq, [])
+            return
+        tab.vod_items_loading = True
         user = self.app.current_user
         linked = (
             self.app.db.get_linked_account(user.id, channel.platform)
@@ -1532,66 +1619,45 @@ class _SidebarMixin:
                         v.resume_position = self.app.db.get_vod_position(user.id, v.platform, v.vod_id)
             except Exception as exc:
                 _log.debug("VOD listesi alınamadı (%s): %s", channel.channel_slug, exc)
-            self.app.call_ui(lambda items=vods: self._on_vods_fetched_ui(seq, channel, items))
+            self.app.call_ui(lambda items=vods: self._on_vods_fetched_ui(tab_id, seq, items))
 
         self.app.run_bg(_worker, name=f"ZenFetchVods-{channel.channel_slug}")
 
-    def close_vod_panel(self, *, restore_chat: bool = True) -> None:
-        """VOD panelini kapatır ve canlı yayın oynatıcı sahnesini (ve varsa etkin sekme sohbetini) geri getirir."""
-        self._vod_panel_open = False
-        self._sidebar_tab = "live"
-        if restore_chat:
-            active_tab = next(
-                (t for t in self._stream_tabs if t.tab_id == self._active_tab_id),
-                None,
-            )
-            if active_tab is not None and (active_tab.channel is not None or active_tab.vod is not None):
-                ch_for_chat = active_tab.channel or ChannelInfo(
-                    platform=active_tab.platform,
-                    channel_slug=active_tab.vod.channel_slug if active_tab.vod else "",
-                    display_name=active_tab.vod.channel_slug if active_tab.vod else "",
-                )
-                desired_key = (
-                    ch_for_chat.key,
-                    active_tab.vod.vod_id if active_tab.vod is not None else "",
-                )
-                if getattr(self, "_chat_target_key", ("", "")) != desired_key:
-                    self._connect_chat_for(channel=ch_for_chat, vod=active_tab.vod)
-            else:
-                self._stop_chat()
-                self._clear_chat_display()
-
-        self._style_sidebar_tabs(self.theme_manager.current)
-        if hasattr(self, "_update_chat_channel_header"):
-            self._update_chat_channel_header()
-        self._apply_pane_visibility()
-        self._render_sidebar_channels(force=True)
-
-    def _on_vods_fetched_ui(self, seq: int, channel: ChannelInfo, vods: list[VodInfo]) -> None:
-        if not self.winfo_exists() or seq != self._vod_fetch_seq:
+    def _on_vods_fetched_ui(self, tab_id: str, seq: int, vods: list[VodInfo]) -> None:
+        if not self.winfo_exists():
             return
-        self._vod_channel_slug = channel.channel_slug
-        self._fetched_vods = list(vods)
-        if self._vod_panel_open and self._vod_panel_channel and self._vod_panel_channel.key == channel.key:
-            self.vod_panel.set_vods(channel, vods)
+        tab = next((tb for tb in self._stream_tabs if tb.tab_id == tab_id), None)
+        if tab is None or tab.vod_items_seq != seq:
+            return
+        tab.vod_items_loading = False
+        tab.vod_items = list(vods)
+        if tab.tab_id == self._active_tab_id and tab.channel is not None:
+            self.vod_panel.set_vods(tab.channel, tab.vod_items)
 
     def refresh_channels(self, channels: Sequence[ChannelInfo] | None = None) -> None:
         if channels is not None:
             by_key = {c.key: c for c in channels}
-            tab_live_changed = False
             for tab in self._stream_tabs:
-                if not tab.is_vod and tab.channel is not None and tab.channel.key in by_key:
-                    updated = by_key[tab.channel.key]
-                    if bool(tab.channel.is_live) != bool(updated.is_live):
-                        tab_live_changed = True
-                    tab.channel = updated
+                if tab.channel is None or tab.channel.key not in by_key:
+                    continue
+                if tab.is_vod and not tab.is_vod_list:
+                    continue
+                was_live = bool(tab.channel.is_live)
+                tab.channel = by_key[tab.channel.key]
+                if tab.is_vod_list and tab.tab_id == self._active_tab_id:
+                    self._vod_panel_channel = tab.channel
+                    if was_live != bool(tab.channel.is_live):
+                        self.vod_panel.update_channel(tab.channel)
             if self.active_channel is not None and self.active_channel.key in by_key:
                 updated = by_key[self.active_channel.key]
                 self.active_channel = updated
-                if not self._is_vod_playing and self.app.active_view_name == "player":
+                if (
+                    not self._is_vod_playing
+                    and not self._vod_panel_open
+                    and self.app.active_view_name == "player"
+                ):
                     self.app.update_window_title(channel=updated)
-            if tab_live_changed:
-                self._render_stream_tabs()
+            self._update_tab_live_dots()
         self._render_sidebar_channels(channels)
 
     def _render_sidebar_channels(
@@ -1633,39 +1699,6 @@ class _SidebarMixin:
             p,
             reset_scroll=reset_scroll,
         )
-
-    def _open_pasted_vod(self, raw_url: str | None = None) -> None:
-        raw = (raw_url or "").strip()
-        if not raw:
-            self.app.toast.show("Lütfen bir VOD bağlantısı veya kimliği girin.", kind="warning")
-            return
-
-        plat = self.platform_id
-        low = raw.lower()
-        if "twitch.tv" in low:
-            plat = "twitch"
-        elif "kick.com" in low:
-            plat = "kick"
-
-        clean_path = urlsplit(raw).path if "://" in raw else raw.split("?", 1)[0]
-        vod_id = clean_path.rstrip("/").split("/")[-1][:64] or raw[:64]
-        parsed_slug = ""
-        kick_m = re.search(r"kick\.com/([\w-]+)/videos/", raw, re.IGNORECASE)
-        if kick_m:
-            parsed_slug = kick_m.group(1).lower()
-        elif self._vod_panel_channel and self._vod_panel_channel.platform == plat:
-            parsed_slug = self._vod_panel_channel.channel_slug
-        elif self.active_channel and self.active_channel.platform == plat:
-            parsed_slug = self.active_channel.channel_slug
-
-        vod = VodInfo(
-            platform=plat,
-            vod_id=vod_id,
-            channel_slug=parsed_slug,
-            title=ellipsize(raw, 48),
-            url=raw,
-        )
-        self.play_vod(vod)
 
     def toggle_sidebar(self) -> None:
         if self._fs_helper.active:

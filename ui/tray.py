@@ -12,7 +12,7 @@ from typing import Any
 
 from assets.logo_assets import ensure_app_icons
 from core.config import APP_NAME, ASSETS_DIR
-from core.i18n import t
+from core.i18n import get_language, t
 from core.models import ChannelInfo
 from ui.widgets import ellipsize, format_compact_viewers, send_windows_desktop_notification
 
@@ -71,6 +71,7 @@ class SystemTrayManager:
 
         self._lock = threading.RLock()
         self._channels: list[ChannelInfo] = []
+        self._menu_sig: Any = None
         self._running = False
         self._stop_requested = False
 
@@ -114,9 +115,15 @@ class SystemTrayManager:
         return build_live_channel_entries(snapshot, limit=_MAX_TRAY_CHANNELS)
 
     def update_channels(self, channels: Sequence[ChannelInfo]) -> None:
+        # Menüde görünen satırlar değişmediyse menü yeniden kurulmaz.
+        entries = build_live_channel_entries(channels, limit=_MAX_TRAY_CHANNELS)
+        sig = (get_language(), tuple((label, c.key) for label, c in entries))
         with self._lock:
             self._channels = list(channels)
             icon = self._pystray_icon
+            if icon is not None and (id(icon), sig) == self._menu_sig:
+                return
+            self._menu_sig = (id(icon), sig)
         if icon is not None:
             try:
                 icon.menu = self._build_pystray_menu()

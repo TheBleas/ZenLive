@@ -17,6 +17,7 @@ from assets.logo_assets import (
     get_live_dot_icon,
     get_gear_icon,
     get_pause_icon,
+    get_menu_icon,
     get_platform_logo,
     get_platform_wordmark,
     get_play_icon,
@@ -31,6 +32,7 @@ from core.player import PlayerState, ZenLivePlayer
 from providers.third_party_emotes import ThirdPartyEmoteManager
 from providers.ws_client import ChatHandle
 from themes.theme_manager import ThemePalette
+from ui.motion import DeferredThemeMixin
 from ui.player.chat_pane import _ChatPaneMixin
 from ui.player.controls_bar import (
     LIVE_DELAY_THRESHOLD_SEC,
@@ -47,6 +49,7 @@ from ui.vod_panel import ChannelVodPanel
 from ui.widgets import (
     FONT_FAMILY,
     apply_hover_scale,
+    attach_glow_hover,
     format_duration,
 )
 
@@ -59,6 +62,7 @@ _log = logging.getLogger(__name__)
 
 
 class PlayerView(
+    DeferredThemeMixin,
     _TabsMixin,
     _LiveDvrMixin,
     _MiniPlayerMixin,
@@ -163,13 +167,10 @@ class PlayerView(
         self._last_vod_save_ts: float = 0.0
         self._vod_timer_after_id: str | None = None
         self._vol_save_after_id: str | None = None
-        self._fetched_vods: list[VodInfo] = []
-        self._vod_channel_slug: str = ""
         self._last_status_dot_color: str = ""
         self._media = get_media_cache()
         self._vod_panel_open: bool = False
         self._vod_panel_channel: ChannelInfo | None = None
-        self._vod_fetch_seq: int = 0
         self._sb_render_gen: int = 0
         self._sb_render_sig: Any = None
         self._sb_refresh_after_id: str | None = None
@@ -224,13 +225,11 @@ class PlayerView(
             theme_manager=self.theme_manager,
             on_select_vod=self.play_vod,
             on_watch_live=self.play_channel,
-            on_open_url=self._open_pasted_vod,
-            on_close=self.close_vod_panel,
             on_middle_click_vod=self.open_vod_in_new_tab,
             on_middle_click_live=self.open_channel_in_new_tab,
         )
 
-        self._unsub = self.theme_manager.subscribe(self.apply_theme)
+        self._unsub = self.theme_manager.subscribe(self._on_theme_changed)
         self._lang_unsub = (
             self.app.language_manager.subscribe(self.apply_language)
             if getattr(self.app, "language_manager", None) is not None
@@ -330,16 +329,17 @@ class PlayerView(
 
         self.sidebar_toggle_btn = ctk.CTkButton(
             self.status_bar,
-            text="☰",
+            text="",
             width=36,
             height=32,
             corner_radius=7,
-            border_width=1,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
+            border_width=0,
+            fg_color="transparent",
+            hover=False,
             command=self.toggle_sidebar,
         )
         self.sidebar_toggle_btn.grid(row=0, column=0, padx=(10, 8), pady=4)
-        apply_hover_scale(self.sidebar_toggle_btn)
+        self._redraw_sidebar_toggle = attach_glow_hover(self.sidebar_toggle_btn, self._draw_sidebar_toggle)
 
         self.stream_badge = ctk.CTkFrame(self.status_bar, corner_radius=7, height=26)
         self.stream_badge.grid(row=0, column=1, padx=(0, 10), pady=7)
@@ -476,7 +476,7 @@ class PlayerView(
             "M": self.toggle_mute,
             "f": self.toggle_fullscreen,
             "F": self.toggle_fullscreen,
-            "F11": self.toggle_fullscreen,
+            "F11": self.app.toggle_app_fullscreen,
             "MBTN_LEFT_DBL": lambda p=player: self._on_video_double_click(p),
             "ESC": self.handle_escape,
             "t": self.toggle_theater_mode,
@@ -751,7 +751,7 @@ class PlayerView(
                     pass
             self._reconnect_after_id = self.after(
                 3200,
-                lambda c=ch: self.play_channel(c, is_retry=True, force_reload=True),
+                lambda tid=tab_id, c=ch: self._reconnect_tab(tid, c),
             )
         else:
             self._show_overlay(
@@ -759,6 +759,13 @@ class PlayerView(
                 desc=f"Akış sonlandı ({reason}). Yayıncı yayını kapatmış olabilir veya ağ kesintisi yaşandı.",
                 show_retry=tab.channel is not None,
             )
+
+    def _reconnect_tab(self, tab_id: str, channel: ChannelInfo) -> None:
+        """Kopan yayını yalnızca aynı sekme hâlâ etkinse yeniden bağlar."""
+        self._reconnect_after_id = None
+        if self._active_tab_id != tab_id or not any(t.tab_id == tab_id for t in self._stream_tabs):
+            return
+        self.play_channel(channel, is_retry=True, force_reload=True)
 
     def set_platform(
         self,
@@ -783,15 +790,6 @@ class PlayerView(
 
         if platform_changed:
             self._close_add_drawer(immediate=True)
-            self._fetched_vods.clear()
-            self._vod_channel_slug = ""
-            self._vod_panel_channel = None
-            if self._vod_panel_open:
-                self.close_vod_panel(restore_chat=(channel is None and vod is None))
-            else:
-                self._sidebar_tab = "live"
-                self._style_sidebar_tabs(self.theme_manager.current)
-                self._apply_pane_visibility()
 
         self._render_sidebar_channels(force=platform_changed, reset_scroll=platform_changed)
         self._restore_saved_stream_tabs_if_needed()
@@ -862,6 +860,17 @@ class PlayerView(
         if self._mini_mode:
             self._sync_mini_bar_content()
 
+    def _draw_sidebar_toggle(self, progress: float) -> None:
+        p = self.theme_manager.current
+        self.sidebar_toggle_btn.configure(
+            image=get_menu_icon(
+                p.text_primary if progress > 0.05 else p.text_secondary,
+                size=22,
+                glow_color=p.border_focus if p.is_light else p.accent,
+                glow_alpha=progress,
+            )
+        )
+
     def handle_keypress(self, event: tk.Event) -> None:
         """Ana pencereden gelen klavye kısayollarını işler (metin girişleri odaktayken yoksayar)."""
         focused = self.focus_get()
@@ -905,7 +914,7 @@ class PlayerView(
             self.adjust_volume(-5)
         elif low == "m":
             self.toggle_mute()
-        elif low == "f" or sym == "F11":
+        elif low == "f":
             self.toggle_fullscreen()
         elif sym == "Escape":
             self.handle_escape()
@@ -1015,6 +1024,7 @@ class PlayerView(
                 self._dispose_tab(tab, sync=False)
             self._stream_tabs.clear()
             self._active_tab_id = None
+            self._sync_vod_list_state(None)
             self._restored_tabs_for_user_id = None
             self._render_stream_tabs()
         elif self.player is not None:
@@ -1054,8 +1064,15 @@ class PlayerView(
             if self._state_overlay_visible:
                 self.overlay_title_lbl.configure(text=t("player.overlay.ready_title"))
                 self.overlay_desc_lbl.configure(text=t("player.overlay.ready_desc"))
+        else:
+            tab = next((item for item in self._stream_tabs if item.tab_id == self._active_tab_id), None)
+            if tab is not None and tab.loading:
+                self._update_loading_ui_for_tab(tab)
+            elif tab is not None and not tab.error_msg and not tab.is_vod_list:
+                self._update_header_for_tab(tab)
         for bar in self._control_bars:
             bar.live_edge_btn.configure(text=f" {t('controls.live_btn')}")
+            bar.clip_btn.configure(text=t("controls.clip_label"))
         prefs = self.app.current_prefs
         if prefs is not None and prefs.muted:
             for bar in self._control_bars:
@@ -1128,12 +1145,7 @@ class PlayerView(
         self.video_surface.configure(bg="#000000")
 
         self.status_bar.configure(fg_color=palette.surface)
-        self.sidebar_toggle_btn.configure(
-            fg_color=palette.card,
-            hover_color=palette.card_hover,
-            border_color=palette.border,
-            text_color=palette.text_primary,
-        )
+        self._redraw_sidebar_toggle()
         self.stream_badge.configure(fg_color=palette.card)
         dot_color = self._last_status_dot_color or palette.text_muted
         self.stream_dot_lbl.configure(image=get_live_dot_icon(dot_color, size=9))

@@ -21,7 +21,19 @@ _log = logging.getLogger(__name__)
 
 
 _VALID_THEMES: frozenset[str] = frozenset(
-    {"dark", "light", "oled_black", "zen_dark", "midnight_blue", "soft_light", "cyber_slate"}
+    {
+        "dark",
+        "light",
+        "oled_black",
+        "zen_dark",
+        "midnight_blue",
+        "cyber_slate",
+        "forest_night",
+        "espresso",
+        "plum_velvet",
+        "soft_light",
+        "sandstone",
+    }
 )
 
 

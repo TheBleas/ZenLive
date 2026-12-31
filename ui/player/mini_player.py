@@ -400,6 +400,8 @@ class _MiniPlayerOverlayHUD(tk.Toplevel):
     def show_for(self, anchor: tk.Widget) -> None:
         if not self.winfo_exists():
             return
+        # Pencere açılmadan önce yerine konur; yoksa bir an eski yerinde görünüp sonra atlar
+        self.sync_geometry(anchor, force=True)
         self.is_shown = True
         self._configure_win32()
         try:
@@ -720,9 +722,9 @@ class _MiniPlayerMixin:
         except Exception:
             app_viewable = True
 
-        if not app_viewable or self._mini_drag_moved:
+        if not app_viewable:
             self._set_mini_hud_visible(False)
-        elif self._mini_resize_active:
+        elif self._mini_resize_active or self._mini_drag_moved:
             if self._mini_hud is None or not self._mini_hud.is_shown:
                 self._set_mini_hud_visible(True)
             else:
@@ -1137,24 +1139,29 @@ class _MiniPlayerMixin:
         self.lift()
 
     def _on_mini_drag_motion(self, event: tk.Event) -> None:
-        if not self._mini_mode or not self._mini_drag_active:
-            return
-        px_root = int(getattr(event, "x_root", 0))
-        py_root = int(getattr(event, "y_root", 0))
-        dx_phys = px_root - self._mini_drag_start_ptr[0]
-        dy_phys = py_root - self._mini_drag_start_ptr[1]
-        if abs(dx_phys) >= self._MINI_DRAG_CLICK_PX or abs(dy_phys) >= self._MINI_DRAG_CLICK_PX:
-            if not self._mini_drag_moved:
-                self._mini_drag_moved = True
-                self._set_mini_hud_visible(False)
+        if self._mini_mode and self._mini_drag_active:
+            self._drag_mini_to(int(getattr(event, "x_root", 0)), int(getattr(event, "y_root", 0)))
+
+    def _drag_mini_to(self, pointer_x: int, pointer_y: int) -> None:
+        """Oynatıcıyı ve üstündeki tuşları imlecin yeni yerine aynı adımda taşır."""
+        dx_phys = pointer_x - self._mini_drag_start_ptr[0]
+        dy_phys = pointer_y - self._mini_drag_start_ptr[1]
+        if not self._mini_drag_moved:
+            if max(abs(dx_phys), abs(dy_phys)) < self._MINI_DRAG_CLICK_PX:
+                return
+            self._mini_drag_moved = True
         sc = self._mini_scaling()
         raw_x = self._mini_drag_start_pos[0] + (dx_phys / sc)
         raw_y = self._mini_drag_start_pos[1] + (dy_phys / sc)
         mini_w, mini_h = self._mini_size
-        clamped = self._clamp_mini_pos(raw_x, raw_y, mini_w, mini_h, edge_margin=self._MINI_EDGE_MARGIN)
-        self._mini_pos = clamped
-        self.place(x=int(round(clamped[0])), y=int(round(clamped[1])))
-        self.lift()
+        x, y = self._clamp_mini_pos(raw_x, raw_y, mini_w, mini_h, edge_margin=self._MINI_EDGE_MARGIN)
+        if self._mini_pos == (x, y):
+            return
+        self._mini_pos = (x, y)
+        self._mini_applied_geom = None
+        self.place(x=int(round(x)), y=int(round(y)))
+        # Tuşlar ayrı bir penceredir; arka plan boyanmadan önce taşınmazsa oynatıcının gerisinde kalır
+        self._sync_mini_hud_geometry()
         self._repaint_mini_backdrop()
 
     def _on_mini_drag_end(self, _event: tk.Event) -> None:
@@ -1191,22 +1198,7 @@ class _MiniPlayerMixin:
             mx, my = self.winfo_pointerxy()
         except Exception:
             mx, my = self._mini_drag_start_ptr
-        dx_phys = int(mx) - self._mini_drag_start_ptr[0]
-        dy_phys = int(my) - self._mini_drag_start_ptr[1]
-        if abs(dx_phys) >= self._MINI_DRAG_CLICK_PX or abs(dy_phys) >= self._MINI_DRAG_CLICK_PX:
-            if not self._mini_drag_moved:
-                self._mini_drag_moved = True
-                self._set_mini_hud_visible(False)
-        if self._mini_drag_moved:
-            sc = self._mini_scaling()
-            raw_x = self._mini_drag_start_pos[0] + (dx_phys / sc)
-            raw_y = self._mini_drag_start_pos[1] + (dy_phys / sc)
-            mini_w, mini_h = self._mini_size
-            clamped = self._clamp_mini_pos(raw_x, raw_y, mini_w, mini_h, edge_margin=self._MINI_EDGE_MARGIN)
-            self._mini_pos = clamped
-            self.place(x=int(round(clamped[0])), y=int(round(clamped[1])))
-            self.lift()
-            self._repaint_mini_backdrop()
+        self._drag_mini_to(int(mx), int(my))
         self._mini_video_drag_after_id = self.after(self._MINI_DRAG_POLL_MS, self._poll_mini_video_drag)
 
     def _stop_mini_video_drag(self) -> bool:

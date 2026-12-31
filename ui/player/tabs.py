@@ -12,21 +12,56 @@ from typing import Any
 
 import customtkinter as ctk
 
-from assets.logo_assets import get_live_dot_icon, get_platform_logo, get_platform_wordmark
+from assets.logo_assets import get_live_dot_icon, get_platform_logo, get_platform_wordmark, get_text_glow
 from core.config import BOOST_STEPS, QUALITY_PRESETS, get_upscale_options_for_monitor, resolve_upscale_profile
+from core.i18n import t, translate_upscale_profile_name
 from core.models import ChannelInfo, LiveDvrInfo, StreamResult, VodInfo
 from core.player import PlayerState, ZenLivePlayer, compute_mpv_cache_limits
 from themes.theme_manager import ThemePalette
-from ui.widgets import FONT_FAMILY, ellipsize, format_viewers
+from ui.widgets import FONT_FAMILY, _lerp_hex, ellipsize, format_viewers
 
 __all__ = ["_StreamTab", "_TabsMixin"]
 
 _log = logging.getLogger(__name__)
 
 
+def _tab_bar_colors(palette: ThemePalette) -> dict[str, Any]:
+    """Sekme kutusu zeminini ve seçili sekmenin parlayan yazı renklerini döner."""
+    if palette.id == "oled_black":
+        return {
+            "box": "#0A0A0B",
+            "hover": "#141416",
+            "idle_text": "#7C7C85",
+            "active_text": "#FFFFFF",
+            "glow": "#FFFFFF",
+            "glow_strength": 0.62,
+        }
+    if palette.is_light:
+        return {
+            "box": _lerp_hex(palette.topbar, palette.text_primary, 0.06),
+            "hover": _lerp_hex(palette.topbar, palette.text_primary, 0.11),
+            "idle_text": palette.text_muted,
+            "active_text": _lerp_hex(palette.text_primary, "#000000", 0.40),
+            "glow": palette.accent,
+            "glow_strength": 0.34,
+        }
+    return {
+        "box": _lerp_hex(palette.topbar, "#000000", 0.32),
+        "hover": _lerp_hex(palette.topbar, palette.text_primary, 0.06),
+        "idle_text": palette.text_muted,
+        "active_text": _lerp_hex(palette.text_primary, "#FFFFFF", 0.65),
+        "glow": palette.border_focus,
+        "glow_strength": 0.62,
+    }
+
+
 @dataclass
 class _StreamTab:
-    """Açık bir canlı yayın veya VOD sekmesinin oynatıcı ve görünüm durumunu tutar."""
+    """Açık bir canlı yayın, VOD veya VOD listesi sekmesinin durumunu tutar.
+
+    VOD listesi sekmelerinde ``is_vod_list`` ve ``is_vod`` True, ``vod`` None olur; bu sekmelerin
+    oynatıcısı ve video yüzeyi yoktur.
+    """
 
     tab_id: str
     platform: str
@@ -63,9 +98,18 @@ class _StreamTab:
     dvr_entered_at: float = 0.0
     dvr_last_pos: float = 0.0
     dvr_eof_recoveries: int = 0
+    dvr_prefetch: dict[str, Any] | None = None
+    live_warm_seq: int = 0
+    live_warm_until: float = 0.0
+    live_warm_quality: str = ""
     seek_hold_until: float = 0.0
     seek_hold_pos: float = 0.0
     bg_paused_live: bool = False
+    is_vod_list: bool = False
+    vod_items: list[VodInfo] | None = None
+    vod_items_loading: bool = False
+    vod_items_seq: int = 0
+    origin_channel: ChannelInfo | None = None
 
 
 class _TabsMixin:
@@ -89,8 +133,12 @@ class _TabsMixin:
         platform: str,
         channel: ChannelInfo | None,
         vod: VodInfo | None,
+        *,
+        vod_list: bool = False,
     ) -> str:
         plat = (platform or "kick").strip().lower()
+        if vod_list:
+            return f"vods:{plat}:{(channel.channel_slug if channel else '').strip().lower()}"
         if vod is not None:
             key = (vod.vod_id or vod.url or "vod").strip()
             return f"vod:{plat}:{key}"
@@ -107,6 +155,7 @@ class _TabsMixin:
                 "tab_id": tab.tab_id,
                 "platform": tab.platform,
                 "is_vod": bool(tab.is_vod),
+                "is_vod_list": bool(tab.is_vod_list),
                 "title": tab.title,
                 "quality": tab.quality,
                 "speed": float(tab.speed or 1.0),
@@ -196,7 +245,8 @@ class _TabsMixin:
             if not isinstance(item, dict):
                 continue
             plat = str(item.get("platform") or "kick").strip().lower()
-            is_vod = bool(item.get("is_vod", False))
+            is_vod_list = bool(item.get("is_vod_list", False))
+            is_vod = bool(item.get("is_vod", False)) or is_vod_list
 
             ch_obj: ChannelInfo | None = None
             raw_ch = item.get("channel")
@@ -246,8 +296,10 @@ class _TabsMixin:
 
             if vod_obj is None and ch_obj is None:
                 continue
+            if is_vod_list and ch_obj is None:
+                continue
 
-            tab_id = str(item.get("tab_id") or self._make_tab_id(plat, ch_obj, vod_obj))
+            tab_id = str(item.get("tab_id") or self._make_tab_id(plat, ch_obj, vod_obj, vod_list=is_vod_list))
             if tab_id in existing_ids:
                 continue
 
@@ -279,6 +331,7 @@ class _TabsMixin:
                 resume_position=resume_pos,
                 quality=quality,
                 speed=speed,
+                is_vod_list=is_vod_list,
             )
             self._stream_tabs.append(tab)
             existing_ids.add(tab_id)
@@ -292,7 +345,7 @@ class _TabsMixin:
         if not self._active_tab_id:
             return
         tab = next((t for t in self._stream_tabs if t.tab_id == self._active_tab_id), None)
-        if tab is None:
+        if tab is None or tab.is_vod_list:
             return
         tab.quality = self._current_quality
         tab.speed = self._current_speed
@@ -311,10 +364,17 @@ class _TabsMixin:
         channel: ChannelInfo | None,
         vod: VodInfo | None,
         activate: bool = True,
+        *,
+        replace_active: bool = False,
+        vod_list: bool = False,
     ) -> _StreamTab:
+        """Sekmeyi bulur veya oluşturur.
+
+        ``replace_active`` verilirse ve hedef zaten açık değilse, yeni sekme etkin sekmenin yerine geçer.
+        """
         plat = (platform or "kick").strip().lower()
-        is_vod = vod is not None
-        tab_id = self._make_tab_id(plat, channel, vod)
+        is_vod = vod is not None or vod_list
+        tab_id = self._make_tab_id(plat, channel, vod, vod_list=vod_list)
         title = (
             (vod.title or f"@{vod.channel_slug}" or "VOD")
             if vod is not None
@@ -335,6 +395,19 @@ class _TabsMixin:
             self._persist_stream_tabs()
             return existing
 
+        insert_at = len(self._stream_tabs)
+        if replace_active and self._active_tab_id is not None:
+            old_idx = next(
+                (i for i, t in enumerate(self._stream_tabs) if t.tab_id == self._active_tab_id),
+                -1,
+            )
+            if old_idx >= 0:
+                replaced = self._stream_tabs.pop(old_idx)
+                self._active_tab_id = None
+                self.player = None
+                self._dispose_tab(replaced, sync=False)
+                insert_at = old_idx
+
         if len(self._stream_tabs) >= self.MAX_STREAM_TABS:
             drop_idx = next(
                 (i for i, t in enumerate(self._stream_tabs) if t.tab_id != self._active_tab_id),
@@ -342,6 +415,7 @@ class _TabsMixin:
             )
             dropped = self._stream_tabs.pop(drop_idx)
             self._dispose_tab(dropped, sync=False)
+            insert_at = len(self._stream_tabs)
 
         tab = _StreamTab(
             tab_id=tab_id,
@@ -353,8 +427,9 @@ class _TabsMixin:
             resume_position=float(vod.resume_position or 0.0) if vod is not None else 0.0,
             quality=self._current_quality,
             speed=self._current_speed,
+            is_vod_list=vod_list,
         )
-        self._stream_tabs.append(tab)
+        self._stream_tabs.insert(insert_at, tab)
         if activate:
             self._active_tab_id = tab.tab_id
         self._render_stream_tabs()
@@ -364,7 +439,7 @@ class _TabsMixin:
 
     def open_channel_in_new_tab(self, channel: ChannelInfo) -> None:
         """Canlı kanalı mevcut yayını kesmeden yeni bir sekmede arka planda başlatır."""
-        if self._active_tab_id is None and not self._vod_panel_open:
+        if self._active_tab_id is None:
             self.play_channel(channel)
             return
 
@@ -381,7 +456,7 @@ class _TabsMixin:
         self.app.toast.show(msg, kind="info", duration_ms=2400)
 
     def open_vod_in_new_tab(self, vod: VodInfo) -> None:
-        """VOD kaydını mevcut yayını/paneli kapatmadan yeni bir sekmede arka planda başlatır."""
+        """VOD kaydını etkin sekmeyi değiştirmeden yeni bir sekmede arka planda başlatır."""
         user = self.app.current_user
         ch_obj: ChannelInfo | None = None
         if vod.channel_slug:
@@ -400,7 +475,7 @@ class _TabsMixin:
             if saved > 5.0:
                 vod.resume_position = saved
 
-        if self._active_tab_id is None and not self._vod_panel_open:
+        if self._active_tab_id is None:
             self.play_vod(vod)
             return
 
@@ -433,9 +508,24 @@ class _TabsMixin:
             self.sb_plat_logo.configure(image=get_platform_logo(pid, size=22))
             self.sb_plat_title.configure(text=disp)
             self.sb_plat_title.grid(row=0, column=1, sticky="w")
-        self._fetched_vods.clear()
-        self._vod_channel_slug = ""
         self._render_sidebar_channels(force=True)
+
+    def _sync_vod_list_state(self, tab: _StreamTab | None) -> None:
+        """Orta alanı ve yan paneli etkin sekmenin türüne (oynatıcı veya VOD listesi) göre eşitler."""
+        is_list = bool(tab is not None and tab.is_vod_list)
+        changed = is_list != bool(self._vod_panel_open)
+        self._vod_panel_open = is_list
+        self._vod_panel_channel = tab.channel if (is_list and tab is not None) else None
+        self._sidebar_tab = "vods" if is_list else "live"
+        if changed:
+            styler = getattr(self, "_style_sidebar_tabs", None)
+            if callable(styler):
+                styler(self.theme_manager.current)
+            self._apply_pane_visibility()
+        elif is_list:
+            header_fn = getattr(self, "_update_chat_channel_header", None)
+            if callable(header_fn):
+                header_fn()
 
     def switch_stream_tab(self, tab_id: str) -> None:
         """Açık yayın sekmelerinden birine yeniden yükleme olmadan anında geçiş yapar."""
@@ -443,8 +533,8 @@ class _TabsMixin:
         if tab is None:
             return
         if tab_id == self._active_tab_id:
-            if self._vod_panel_open:
-                self.close_vod_panel(restore_chat=True)
+            if tab.is_vod_list:
+                return
             if not tab.started and not tab.loading and not tab.error_msg:
                 start_pos = float(tab.resume_position or (tab.vod.resume_position if tab.vod else 0.0) or 0.0)
                 self._start_tab_playback(tab, is_active=True, start_pos=start_pos)
@@ -457,8 +547,8 @@ class _TabsMixin:
                 self.active_vod.vod_id if self.active_vod is not None else "",
             )
 
-        if self._vod_panel_open:
-            self.close_vod_panel(restore_chat=False)
+        if tab.is_vod_list and self._fs_helper.active:
+            self.exit_fullscreen()
 
         prev_tab = next((t for t in self._stream_tabs if t.tab_id == self._active_tab_id), None)
         self._save_active_tab_state()
@@ -474,10 +564,11 @@ class _TabsMixin:
         self.platform_id = tab.platform
         self.active_channel = tab.channel
         self.active_vod = tab.vod
-        self._is_vod_playing = tab.is_vod
+        self._is_vod_playing = tab.is_vod and not tab.is_vod_list
         self._user_stopped = False
         self.player = tab.player
 
+        self._sync_vod_list_state(tab)
         self._sync_platform_chrome_for_tab(tab.platform)
         self._render_sidebar_channels()
 
@@ -493,7 +584,12 @@ class _TabsMixin:
             )
             self._connect_chat_for(channel=ch_for_chat, vod=tab.vod)
 
-        if tab.started and tab.player is not None and tab.surface is not None:
+        if tab.is_vod_list:
+            with self._state_lock:
+                self._latest_state = PlayerState()
+            self.app.update_window_title()
+            self._show_vod_list_tab(tab)
+        elif tab.started and tab.player is not None and tab.surface is not None:
             try:
                 tab.surface.lift()
             except Exception:
@@ -514,12 +610,12 @@ class _TabsMixin:
             self._update_loading_ui_for_tab(tab)
         elif tab.error_msg:
             self._update_status_header(
-                badge="ÇEVRİMDIŞI",
+                badge=t("player.status.offline"),
                 dot_color=self.theme_manager.current.danger,
                 title=tab.title,
                 meta="",
             )
-            self._show_overlay(title="Yayın Açılamadı", desc=tab.error_msg, show_retry=True)
+            self._show_overlay(title=t("player.overlay.failed_title"), desc=tab.error_msg, show_retry=True)
         else:
             start_pos = float(tab.resume_position or (tab.vod.resume_position if tab.vod else 0.0) or 0.0)
             self._start_tab_playback(tab, is_active=True, start_pos=start_pos)
@@ -559,6 +655,7 @@ class _TabsMixin:
                 self.switch_stream_tab(nxt.tab_id)
                 return
             self._active_tab_id = None
+            self._sync_vod_list_state(None)
             self.stop_playback_only(clear_tabs=False)
         self._render_stream_tabs()
         self._apply_pane_visibility()
@@ -888,6 +985,37 @@ class _TabsMixin:
         self._persist_stream_tabs()
         self._ensure_tab_anim_running()
 
+    @staticmethod
+    def _tab_display_title(tab: _StreamTab) -> str:
+        if tab.is_vod_list:
+            name = tab.channel.display_name if tab.channel is not None else tab.title
+            return f"{ellipsize(name, 14)} · VOD"
+        return ellipsize(tab.title, 18)
+
+    @staticmethod
+    def _is_tab_live(tab: _StreamTab, live_by_key: dict[str, bool]) -> bool:
+        if tab.is_vod or tab.channel is None:
+            return False
+        return bool(live_by_key.get(tab.channel.key, tab.channel.is_live))
+
+    def _update_tab_live_dots(self) -> None:
+        """Canlılık kontrolünden sonra sekmeleri yeniden kurmadan yalnızca değişen durum noktasını günceller."""
+        p = self.theme_manager.current
+        live_by_key = {ch.key: ch.is_live for ch in self.app.channels}
+        for tab in self._stream_tabs:
+            pill = self._tab_pill_map.get(tab.tab_id)
+            dot = getattr(pill, "_zen_dot", None)
+            if dot is None:
+                continue
+            color = p.success if self._is_tab_live(tab, live_by_key) else p.text_muted
+            if color == dot[1]:
+                continue
+            try:
+                dot[0].configure(image=get_live_dot_icon(color, size=6))
+                setattr(pill, "_zen_dot", (dot[0], color))
+            except tk.TclError:
+                continue
+
     def _render_stream_tabs(self) -> None:
         if not self.winfo_exists():
             return
@@ -905,11 +1033,12 @@ class _TabsMixin:
         self._tab_pill_idle_bg.clear()
 
         p = self.theme_manager.current
+        colors = _tab_bar_colors(p)
         live_by_key = {ch.key: ch.is_live for ch in self.app.channels}
         if not self._stream_tabs:
             hint = ctk.CTkLabel(
                 self.stream_tabs_inner,
-                text="Açık yayın penceresi yok • Kanal veya VOD'a orta tıklayarak yeni sekmede açın",
+                text=t("player.tabs.empty"),
                 anchor="w",
                 font=ctk.CTkFont(family=FONT_FAMILY, size=11),
                 text_color=p.text_muted,
@@ -921,9 +1050,9 @@ class _TabsMixin:
         slot_x = self._TAB_SLOT_START_X
         for tab in self._stream_tabs:
             is_active = tab.tab_id == self._active_tab_id
-            idle_bg = p.card if is_active else p.surface_alt
-            tab_icon_color = p.text_primary if is_active else p.text_secondary
-            tab_title = ellipsize(tab.title, 18)
+            idle_bg = colors["box"]
+            text_color = colors["active_text"] if is_active else colors["idle_text"]
+            tab_title = self._tab_display_title(tab)
 
             pill = ctk.CTkFrame(
                 self.stream_tabs_inner,
@@ -945,11 +1074,18 @@ class _TabsMixin:
                 text="",
                 height=20,
                 fg_color="transparent",
-                image=get_platform_logo(tab.platform, size=15, color=tab_icon_color),
+                image=get_platform_logo(
+                    tab.platform,
+                    size=15,
+                    color=text_color,
+                    glow_color=colors["glow"],
+                    glow_alpha=colors["glow_strength"] if is_active else 0.0,
+                    pad=4,
+                ),
             )
-            icon_lbl.pack(side="left", padx=(0, 4), pady=0)
+            icon_lbl.pack(side="left", padx=0, pady=0)
 
-            is_live_now = (not tab.is_vod) and (tab.channel is not None) and bool(live_by_key.get(tab.channel.key, tab.channel.is_live))
+            is_live_now = self._is_tab_live(tab, live_by_key)
             dot_c = p.success if is_live_now else p.text_muted
             dot_lbl = ctk.CTkLabel(
                 content,
@@ -958,21 +1094,27 @@ class _TabsMixin:
                 fg_color="transparent",
                 image=get_live_dot_icon(dot_c, size=6),
             )
-            dot_lbl.pack(side="left", padx=(0, 4), pady=0)
+            if not tab.is_vod_list:
+                dot_lbl.pack(side="left", padx=0, pady=0)
+            setattr(pill, "_zen_dot", (dot_lbl, dot_c))
 
+            # Seçili sekmede kutu değişmez; yalnızca yazı ve ikon arkalarındaki ışıkla parlar.
             title_lbl = ctk.CTkLabel(
                 content,
                 text=tab_title,
-                height=20,
+                height=22,
                 fg_color="transparent",
-                font=ctk.CTkFont(
-                    family=FONT_FAMILY,
-                    size=11,
-                    weight="bold" if is_active else "normal",
+                compound="center",
+                image=get_text_glow(
+                    tab_title,
+                    11,
+                    colors["glow"],
+                    strength=colors["glow_strength"] if is_active else 0.0,
                 ),
-                text_color=p.text_primary if is_active else p.text_secondary,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+                text_color=text_color,
             )
-            title_lbl.pack(side="left", padx=(0, 4), pady=0)
+            title_lbl.pack(side="left", padx=0, pady=0)
 
             close_btn = ctk.CTkButton(
                 content,
@@ -981,8 +1123,8 @@ class _TabsMixin:
                 height=20,
                 corner_radius=6,
                 fg_color="transparent",
-                hover_color=p.card_hover,
-                text_color=p.text_muted,
+                hover_color=_lerp_hex(colors["hover"], p.text_primary, 0.10),
+                text_color=colors["idle_text"],
                 font=ctk.CTkFont(family=FONT_FAMILY, size=10, weight="bold"),
                 command=lambda tid=tab.tab_id: self.close_stream_tab(tid),
             )
@@ -1008,7 +1150,8 @@ class _TabsMixin:
             def _on_tab_enter(
                 _e: Any,
                 pl: ctk.CTkFrame = pill,
-                pal: ThemePalette = p,
+                hover_border: str = p.border,
+                hover_bg: str = colors["hover"],
                 tid: str = tab.tab_id,
             ) -> None:
                 if self._tab_drag_active or self._tab_drop_tid == tid:
@@ -1016,7 +1159,7 @@ class _TabsMixin:
                 try:
                     if not self.winfo_exists() or not pl.winfo_exists():
                         return
-                    pl.configure(border_width=1, border_color=pal.border_focus, fg_color=pal.card_hover)
+                    pl.configure(border_width=1, border_color=hover_border, fg_color=hover_bg)
                 except tk.TclError:
                     return
 
@@ -1061,34 +1204,34 @@ class _TabsMixin:
     def _update_loading_ui_for_tab(self, tab: _StreamTab) -> None:
         if tab.is_vod and tab.vod is not None:
             self._update_status_header(
-                badge="VOD",
+                badge=t("player.status.vod"),
                 dot_color="#60A5FA",
                 title=ellipsize(tab.vod.title or tab.vod.vod_id, 62),
                 meta=f"@{tab.vod.channel_slug}" if tab.vod.channel_slug else "",
             )
             self._show_overlay(
-                title="VOD Akışı Hazırlanıyor...",
+                title=t("player.overlay.loading_title", name="VOD"),
                 desc=ellipsize(tab.vod.title or tab.vod.url, 90),
                 show_retry=False,
             )
         elif tab.channel is not None:
             ch = tab.channel
             self._update_status_header(
-                badge="BAĞLANIYOR",
+                badge=t("player.status.loading"),
                 dot_color="#F59E0B",
                 title=f"{ch.display_name}" + (f" • {ch.category}" if ch.category else ""),
                 meta=ellipsize(ch.stream_title, 48) if ch.stream_title else "Akış hazırlanıyor...",
             )
             self._show_overlay(
-                title=f"{ch.display_name} bağlanıyor...",
-                desc="Canlı yayın akışı çözümleniyor, lütfen birkaç saniye bekleyin.",
+                title=t("player.overlay.loading_title", name=ch.display_name),
+                desc=t("player.overlay.loading_desc"),
                 show_retry=False,
             )
 
     def _update_header_for_tab(self, tab: _StreamTab) -> None:
         if tab.is_vod and tab.vod is not None:
             self._update_status_header(
-                badge="VOD",
+                badge=t("player.status.vod"),
                 dot_color="#60A5FA",
                 title=ellipsize(tab.vod.title or tab.vod.vod_id, 66),
                 meta=f"@{tab.vod.channel_slug}" if tab.vod.channel_slug else "",
@@ -1102,7 +1245,7 @@ class _TabsMixin:
             if ch.stream_title:
                 title_parts.append(ellipsize(ch.stream_title, 52))
             self._update_status_header(
-                badge="CANLI",
+                badge=t("player.status.live"),
                 dot_color="#EF4444",
                 title=" • ".join(title_parts),
                 meta=f"{format_viewers(ch.viewer_count)} izleyici" if ch.is_live else "",
@@ -1195,7 +1338,8 @@ class _TabsMixin:
         return bool(extra.get("keep_bg_streams_playing", False)) if isinstance(extra, dict) else False
 
     def _rebalance_tab_cache_limits(self) -> None:
-        fwd, back = compute_mpv_cache_limits(tab_count=max(1, len(self._stream_tabs)))
+        playing = sum(1 for t in self._stream_tabs if not t.is_vod_list)
+        fwd, back = compute_mpv_cache_limits(tab_count=max(1, playing))
         for tab in self._stream_tabs:
             setter = getattr(tab.player, "set_cache_limits", None)
             if callable(setter):
@@ -1254,14 +1398,14 @@ class _TabsMixin:
             return {
                 "scaler": "ewa_lanczossharp",
                 "shader_enabled": True,
-                "upscale_profile": "fsrcnnx8",
+                "upscale_profile": "off",
                 "monitor_resolution": "1080p",
                 "monitor_panel": "ips_va",
             }
         extra = prefs.extra if isinstance(prefs.extra, dict) else {}
         res = str(extra.get("monitor_resolution") or "1080p").strip().lower()
         pan = str(extra.get("monitor_panel") or "ips_va").strip().lower()
-        raw_profile = str(extra.get("upscale_profile") or ("fsrcnnx8" if prefs.shader_enabled else "off"))
+        raw_profile = str(extra.get("upscale_profile") or "")
         resolved = resolve_upscale_profile(
             raw_profile,
             shader_enabled=bool(prefs.shader_enabled),
@@ -1474,10 +1618,7 @@ class _TabsMixin:
         _from_tab_switch: bool = False,
         force_reload: bool = False,
     ) -> None:
-        """Seçilen canlı kanalı açar; zaten açık bir sekmedeyse yeniden yükleme olmadan anında geçer."""
-        if self._vod_panel_open:
-            self.close_vod_panel(restore_chat=False)
-
+        """Canlı kanalı etkin sekmede açar; kanal başka bir sekmede açıksa yeniden yüklemeden o sekmeye geçer."""
         target_tid = self._make_tab_id(channel.platform, channel, None)
         existing = next((t for t in self._stream_tabs if t.tab_id == target_tid), None)
         if existing is not None and not is_retry and not force_reload and (existing.started or existing.loading):
@@ -1509,7 +1650,8 @@ class _TabsMixin:
         if hasattr(self, "reset_mini_player_dismissed"):
             self.reset_mini_player_dismissed()
 
-        tab = self._upsert_stream_tab(channel.platform, channel=channel, vod=None, activate=True)
+        tab = self._upsert_stream_tab(channel.platform, channel=channel, vod=None, activate=True, replace_active=True)
+        self._sync_vod_list_state(tab)
         tab.dvr_mode = False
         tab.dvr_transitioning = False
         tab.dvr_probing = False
@@ -1543,10 +1685,7 @@ class _TabsMixin:
         _from_tab_switch: bool = False,
         force_reload: bool = False,
     ) -> None:
-        """Seçilen VOD kaydını açar; zaten açık bir sekmedeyse yeniden yükleme olmadan anında geçer."""
-        if self._vod_panel_open:
-            self.close_vod_panel(restore_chat=False)
-
+        """VOD kaydını etkin sekmede açar; kayıt başka bir sekmede açıksa yeniden yüklemeden o sekmeye geçer."""
         user = self.app.current_user
         ch_obj: ChannelInfo | None = None
         if vod.channel_slug:
@@ -1594,9 +1733,16 @@ class _TabsMixin:
                 resume_sec = saved
                 vod.resume_position = saved
 
-        tab = self._upsert_stream_tab(vod.platform, channel=self.active_channel, vod=vod, activate=True)
+        tab = self._upsert_stream_tab(
+            vod.platform,
+            channel=self.active_channel,
+            vod=vod,
+            activate=True,
+            replace_active=True,
+        )
         tab.resume_position = float(resume_sec or 0.0)
-        self._render_sidebar_vods_if_open()
+        self._sync_vod_list_state(tab)
+        self._render_sidebar_channels()
         self._update_loading_ui_for_tab(tab)
 
         if self.active_channel is not None:
@@ -1627,16 +1773,16 @@ class _TabsMixin:
 
         if not result.ok or not result.url:
             tab.started = False
-            tab.error_msg = result.error or "Kanal şu an canlı yayında olmayabilir veya bağlantı kurulamadı."
+            tab.error_msg = result.error or t("player.overlay.offline_desc")
             if is_active:
                 self._update_status_header(
-                    badge="ÇEVRİMDIŞI",
+                    badge=t("player.status.offline"),
                     dot_color=self.theme_manager.current.danger,
                     title=tab.title,
                     meta="",
                 )
                 self._show_overlay(
-                    title="Yayın Açılamadı",
+                    title=t("player.overlay.failed_title"),
                     desc=tab.error_msg,
                     show_retry=True,
                 )
@@ -1709,6 +1855,8 @@ class _TabsMixin:
             self._update_header_for_tab(tab)
 
     def _retry_last_stream(self) -> None:
+        if self._vod_panel_open:
+            return
         if self._is_vod_playing and self.active_vod is not None:
             self.play_vod(self.active_vod, force_reload=True)
         elif self.active_channel is not None:
@@ -1783,7 +1931,7 @@ class _TabsMixin:
         if prefs is not None:
             prefs.quality = quality_label
             self.app.save_user_preferences(prefs, sync_player=False)
-        if not self._user_stopped:
+        if not self._user_stopped and not self._vod_panel_open:
             if self._is_vod_playing and self.active_vod is not None:
                 self.save_current_vod_position()
                 self.play_vod(self.active_vod, force_reload=True)
@@ -1814,20 +1962,17 @@ class _TabsMixin:
         extra = prefs.extra if isinstance(prefs.extra, dict) else {}
         res = str(extra.get("monitor_resolution") or "1080p")
         pan = str(extra.get("monitor_panel") or "ips_va")
-        prefs.shader_enabled = not prefs.shader_enabled
-        if prefs.shader_enabled and str(extra.get("upscale_profile") or "off") == "off":
+        saved = resolve_upscale_profile(str(extra.get("upscale_profile") or ""), resolution=res, panel=pan)
+        # Kayıtlı profil "Varsayılan" ise açık/kapalı bayrağı görüntüyü değiştirmez; önerilene geçilir
+        prefs.shader_enabled = not prefs.shader_enabled or saved.id == "off"
+        active_opt = saved
+        if prefs.shader_enabled and saved.id == "off":
             opts = get_upscale_options_for_monitor(res, pan)
-            rec = next((o for o in opts if o.recommended), opts[-1])
-            prefs.extra["upscale_profile"] = rec.id
-        active_opt = resolve_upscale_profile(
-            str(prefs.extra.get("upscale_profile") or ""),
-            shader_enabled=prefs.shader_enabled,
-            resolution=res,
-            panel=pan,
-        )
+            active_opt = next((o for o in opts if o.recommended), opts[-1])
+            prefs.extra["upscale_profile"] = active_opt.id
         self.app.save_user_preferences(prefs, sync_player=True)
         msg = (
-            f"Görüntü Profili Açık: {active_opt.short_label}"
+            f"Görüntü Profili: {translate_upscale_profile_name(active_opt.id, active_opt.name)}"
             if prefs.shader_enabled
             else "Görüntü Profili: Kapalı"
         )

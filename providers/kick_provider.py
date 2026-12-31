@@ -1533,6 +1533,13 @@ class KickProvider(BasePlatformProvider):
         for proxy in proxies:
             proxy.stop()
 
+    def is_stream_proxy_active(self, channel_slug: str) -> bool:
+        """Kanalın Kick canlı proxy'si hâlâ veri akıtıyorsa True döner."""
+        slug = self.normalize_channel(channel_slug) or channel_slug.strip().lower()
+        with self._proxy_lock:
+            proxy = self._live_proxies.get(slug)
+        return proxy is not None and proxy.is_streaming()
+
     def pause_stream_proxy(self, channel_slug: str | None = None) -> bool:
         """Arka plan Kick sekmesinin Streamlink alt sürecini duraklatır."""
         with self._proxy_lock:

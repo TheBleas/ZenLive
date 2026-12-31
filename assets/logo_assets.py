@@ -23,12 +23,15 @@ __all__ = [
     "ensure_app_icons",
     "get_platform_logo",
     "get_platform_wordmark",
+    "get_text_glow",
     "get_home_icon",
+    "get_menu_icon",
     "get_plus_icon",
     "get_speaker_icon",
     "get_live_dot_icon",
     "get_refresh_icon",
     "get_check_icon",
+    "get_chevron_icon",
     "get_play_icon",
     "get_pause_icon",
     "get_lightning_icon",
@@ -758,6 +761,45 @@ def get_platform_wordmark(
     )
 
 
+def get_text_glow(
+    text: str,
+    font_size: int,
+    color: str,
+    *,
+    height: int = 22,
+    pad: int = 7,
+    strength: float = 1.0,
+) -> ctk.CTkImage:
+    """Return a soft blurred halo shaped like ``text``, meant to sit behind a live label."""
+    fs = max(6, int(font_size))
+    h = max(fs + 4, int(height))
+    p_dp = max(0, int(pad))
+    level = round(max(0.0, min(1.0, float(strength))), 2)
+    c_norm = (color or "#FFFFFF").strip().upper()
+    scale = 2
+    font = _load_ui_font(fs * scale)
+    try:
+        text_w = float(font.getlength(text or " "))
+    except AttributeError:
+        text_w = len(text or " ") * fs * scale * 0.6
+    disp_w = max(8, int(math.ceil(text_w / scale)) + 2 * p_dp)
+    key = ("text_glow", text, fs, c_norm, h, p_dp, level)
+
+    def _build() -> Image.Image:
+        size = (disp_w * scale, h * scale)
+        mask = Image.new("L", size, 0)
+        ImageDraw.Draw(mask).text((size[0] / 2.0, size[1] / 2.0), text, fill=255, font=font, anchor="mm")
+        wide = mask.filter(ImageFilter.GaussianBlur(4.2 * scale)).point(lambda v: min(255, int(v * 1.5)))
+        near = mask.filter(ImageFilter.GaussianBlur(1.6 * scale)).point(lambda v: int(v * 0.60))
+        halo = ImageChops.lighter(wide, near).point(lambda v: int(v * level))
+        r, g, b, _ = _hex_to_rgba(c_norm)
+        out = Image.new("RGBA", size, (r, g, b, 0))
+        out.putalpha(halo)
+        return out
+
+    return _get_cached_ctk_image(key, _build, (disp_w, h))
+
+
 def get_home_icon(
     color: str = "#FFFFFF",
     size: int = 22,
@@ -823,6 +865,38 @@ def get_home_icon(
         return _compose_icon_with_glow(img, hi, pad_hi, g_norm or None, g_step, fg_alpha=a_step)
 
     return _get_cached_ctk_image(key, _build, (disp, disp))
+
+
+def get_menu_icon(
+    color: str = "#FFFFFF",
+    size: int = 22,
+    glow_color: str | None = None,
+    glow_alpha: float = 0.0,
+) -> ctk.CTkImage:
+    """Return a cached three-bar menu icon with optional soft glow."""
+    c_norm = (color or "#FFFFFF").strip().upper()
+    s = max(4, int(size))
+    g_step = round(max(0.0, min(1.0, float(glow_alpha))) * 5.0) / 5.0
+    g_norm = (glow_color or c_norm).strip().upper() if g_step > 0.0 else ""
+
+    def _build() -> Image.Image:
+        hi = _target_hi_px(s)
+        ss = max(hi * 4, 200)
+        bars = [[(ss * 0.25, ss * y), (ss * 0.75, ss * y)] for y in (0.32, 0.50, 0.68)]
+        img = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+        if g_norm:
+            glow = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+            g_draw = ImageDraw.Draw(glow)
+            for bar in bars:
+                _draw_capsule_polyline(g_draw, bar, _hex_to_rgba(g_norm, int(round(215 * g_step))), int(ss * 0.15))
+            img = Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(radius=ss * 0.075)))
+        fg_layer = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(fg_layer)
+        for bar in bars:
+            _draw_capsule_polyline(draw, bar, _hex_to_rgba(c_norm), int(ss * 0.085))
+        return Image.alpha_composite(img, fg_layer).resize((hi, hi), Image.Resampling.LANCZOS)
+
+    return _get_cached_ctk_image(("menu_icon", c_norm, s, g_norm, g_step), _build, (s, s))
 
 
 def get_plus_icon(
@@ -1152,6 +1226,27 @@ def get_check_icon(color: str, size: int = 18) -> ctk.CTkImage:
             (ss * 0.83, ss * 0.26),
         ]
         _draw_capsule_polyline(draw, pts, rgba, stroke_w)
+        return img.resize((hi, hi), Image.Resampling.LANCZOS)
+
+    return _get_cached_ctk_image(key, _build, (s, s))
+
+
+def get_chevron_icon(color: str, size: int = 14, angle: int = 0) -> ctk.CTkImage:
+    """Aşağı bakan ok; ``angle`` derece döndürülmüş hâli de önbelleğe alınır (180: yukarı)."""
+    c_norm = (color or "#FFFFFF").strip().upper()
+    s = max(4, int(size))
+    deg = int(angle) % 360
+    key = ("chevron", c_norm, s, deg)
+
+    def _build() -> Image.Image:
+        hi = _target_hi_px(s)
+        ss = max(hi * 4, 200)
+        img = Image.new("RGBA", (ss, ss), (*_hex_to_rgba(c_norm)[:3], 0))
+        draw = ImageDraw.Draw(img)
+        pts = [(ss * 0.18, ss * 0.36), (ss * 0.50, ss * 0.68), (ss * 0.82, ss * 0.36)]
+        _draw_capsule_polyline(draw, pts, _hex_to_rgba(c_norm), max(4, int(round(ss * 0.10))))
+        if deg:
+            img = img.rotate(deg, resample=Image.Resampling.BICUBIC)
         return img.resize((hi, hi), Image.Resampling.LANCZOS)
 
     return _get_cached_ctk_image(key, _build, (s, s))

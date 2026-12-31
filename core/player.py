@@ -253,6 +253,10 @@ class ZenLivePlayer:
     """Ana thread'i kilitlemeyen, gömülü HWND libmpv oynatıcı sarmalayıcısı."""
 
     _TIME_POS_MIN_INTERVAL_SEC: float = 0.15
+    # Canlı uca dönerken bırakılan pay; daha azı tamponu hemen boşaltıp yeniden bekletir
+    _LIVE_EDGE_GAP_SEC: float = 2.0
+    # Sarma tamamlanana kadar mpv'nin bildirdiği eski konum en fazla bu kadar süre yok sayılır
+    _SEEK_GUARD_SEC: float = 8.0
 
     def __init__(
         self,
@@ -285,12 +289,16 @@ class ZenLivePlayer:
 
         self._last_scaler = "ewa_lanczossharp"
         self._last_shader_enabled = True
-        self._last_upscale_profile: str = "fsrcnnx8"
+        self._last_upscale_profile: str = "off"
         self._last_monitor_res: str = "1080p"
         self._last_monitor_panel: str = "ips_va"
         self._active_cas_sharpness: float | None = None
         self._is_live_dvr: bool = False
         self._awaiting_start_file: bool = False
+        self._file_loading: bool = False
+        self._load_start_pos: float = 0.0
+        self._pending_seek: float | None = None
+        self._seek_guard: tuple[float, float, float] | None = None
         self._last_play_ts: float = 0.0
         self._bg_keep_playing: bool = False
         self._applied_video_sig: tuple[Any, ...] | None = None
@@ -440,6 +448,13 @@ class ZenLivePlayer:
             new_pos = float(value) if value is not None else None
             now = time.monotonic()
             with self._state_lock:
+                guard = self._seek_guard
+                if guard is not None:
+                    target, tolerance, started = guard
+                    arrived = new_pos is not None and abs(new_pos - target) <= tolerance
+                    if not arrived and now - started < self._SEEK_GUARD_SEC:
+                        return
+                    self._seek_guard = None
                 prev_pos = self.state.position
                 self.state.position = new_pos
             should_notify = (
@@ -519,6 +534,23 @@ class ZenLivePlayer:
 
         def _on_file_loaded(_event: Any) -> None:
             self._awaiting_start_file = False
+            with self._state_lock:
+                self._file_loading = False
+                pending, self._pending_seek = self._pending_seek, None
+            if pending is not None:
+                self._begin_seek(pending)
+                try:
+                    p.seek(pending, "absolute+keyframes")
+                except Exception as exc:
+                    _log.debug("Yükleme sırasında istenen konuma sarılamadı: %s", exc)
+
+        def _on_playback_restart(_event: Any) -> None:
+            # Oynatma yeni konumda başladı; hedefe tam varılamadıysa bile artık gerçek konum gösterilir.
+            # Çok yeni bir sarma varsa bu olay bir öncekine aittir.
+            with self._state_lock:
+                guard = self._seek_guard
+                if guard is not None and time.monotonic() - guard[2] > 0.3:
+                    self._seek_guard = None
 
         def _on_end_file(event: Any) -> None:
             try:
@@ -549,6 +581,7 @@ class ZenLivePlayer:
             p.property_observer(prop)(_on_drops)
         p.event_callback("start-file")(_on_start_file)
         p.event_callback("file-loaded")(_on_file_loaded)
+        p.event_callback("playback-restart")(_on_playback_restart)
         p.event_callback("end-file")(_on_end_file)
 
     def bind_key(self, key: str, callback: Callable[[], None]) -> None:
@@ -730,6 +763,10 @@ class ZenLivePlayer:
             self.state.buffering = False
             self.state.is_vod = bool(is_vod)
             self.state.is_live_dvr = dvr_mode
+            self._file_loading = True
+            self._load_start_pos = max(0.0, float(start_pos)) if is_full_seekable else 0.0
+            self._pending_seek = None
+            self._seek_guard = None
 
         try:
             p["start"] = f"{start_pos:.1f}" if (is_full_seekable and start_pos > 0) else "none"
@@ -858,20 +895,41 @@ class ZenLivePlayer:
             return parsed_range
         return self.get_state().seekable_range
 
+    def _begin_seek(self, target: float) -> None:
+        """Hedefi hemen duruma yazar ve sarma bitene kadar eski konum bildirimlerini susturur."""
+        with self._state_lock:
+            prev = self.state.position
+            distance = abs(target - prev) if prev not in (None, target) else 24.0
+            self._seek_guard = (target, max(1.5, min(12.0, distance * 0.5)), time.monotonic())
+            self.state.position = target
+
+    def _queue_seek_while_loading(self, target: float) -> bool:
+        """VOD/DVR dosyası açılırken mpv sarma kabul etmez; hedefi dosya hazır olunca uygulamak üzere saklar."""
+        with self._state_lock:
+            if not self._file_loading or not (self.state.is_vod or self.state.is_live_dvr):
+                return False
+            self._pending_seek = max(0.0, float(target))
+        self._begin_seek(self._pending_seek)
+        self._notify_state()
+        return True
+
     def seek_relative(self, seconds: float = 5.0) -> None:
         """Göreli sarma yapar; canlı RAM modunda seekable_range içine sıkıştırılır, DVR modunda serbest sarılır."""
         if self._terminated:
             return
         try:
             snapshot = self.get_state()
+            base = snapshot.position if snapshot.position is not None else self._load_start_pos
+            if self._queue_seek_while_loading(base + seconds):
+                return
             if snapshot.is_live_dvr:
                 if snapshot.position is not None:
                     target = max(0.0, snapshot.position + seconds)
                     if snapshot.duration and snapshot.duration > 6.0:
                         target = min(target, snapshot.duration - 4.0)
+                    self._begin_seek(target)
                     self._mpv.seek(target, "absolute+keyframes")
                     with self._state_lock:
-                        self.state.position = target
                         self.state.eof = False
                     self._last_time_pos_notify_ts = 0.0
                     self._notify_state()
@@ -885,19 +943,21 @@ class ZenLivePlayer:
                     safe_margin = min(6.0, max(1.0, (end - start) * 0.15))
                     min_safe = min(end - 0.5, start + safe_margin)
                     target = min(max(min_safe, snapshot.position + seconds), max(min_safe, end - 0.5))
+                    self._begin_seek(target)
                     self._mpv.seek(target, "absolute+keyframes")
-                    with self._state_lock:
-                        self.state.position = target
                     self._last_time_pos_notify_ts = 0.0
                     self._notify_state()
                     return
             self._mpv.seek(seconds)
         except Exception as exc:
+            self._seek_guard = None
             _log.debug("mpv göreli sarma hatası: %s", exc)
 
     def seek_absolute(self, pos: float) -> None:
         """Belirtilen saniye konumuna atlar."""
         if self._terminated:
+            return
+        if self._queue_seek_while_loading(pos):
             return
         try:
             snapshot = self.get_state()
@@ -914,9 +974,9 @@ class ZenLivePlayer:
                     safe_margin = min(6.0, max(1.0, (end - start) * 0.15))
                     min_safe = min(end - 0.5, start + safe_margin)
                     target = min(max(min_safe, target), max(min_safe, end - 0.5))
+            self._begin_seek(target)
             self._mpv.seek(target, "absolute+keyframes")
             with self._state_lock:
-                self.state.position = target
                 was_eof = self.state.eof
                 if is_full_seekable and was_eof:
                     self.state.eof = False
@@ -925,6 +985,7 @@ class ZenLivePlayer:
             self._last_time_pos_notify_ts = 0.0
             self._notify_state()
         except Exception as exc:
+            self._seek_guard = None
             _log.debug("mpv mutlak sarma hatası: %s", exc)
 
     def return_to_live(self, *, force_seek: bool = False) -> bool:
@@ -935,18 +996,19 @@ class ZenLivePlayer:
         if snapshot.is_vod:
             return False
         try:
-            if snapshot.seekable_range:
-                start, end = snapshot.seekable_range
-                target = max(start, end - 0.3)
+            fresh_range = self.get_fresh_seekable_range()
+            if fresh_range:
+                start, end = fresh_range
+                gap = min(self._LIVE_EDGE_GAP_SEC, max(0.3, (end - start) * 0.5))
+                target = max(start, end - gap)
                 if (
                     force_seek
                     or snapshot.position is None
-                    or (end - snapshot.position) > 0.6
+                    or (end - snapshot.position) > gap + 0.6
                     or snapshot.paused
                 ):
+                    self._begin_seek(target)
                     self._mpv.seek(target, "absolute+keyframes")
-                    with self._state_lock:
-                        self.state.position = target
             self._mpv.pause = False
             with self._state_lock:
                 self.state.paused = False

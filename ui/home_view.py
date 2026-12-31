@@ -12,6 +12,7 @@ from core.display import get_window_scaling_factor
 from core.i18n import t
 from core.models import ChannelInfo, LinkedAccount, PlatformMeta
 from themes.theme_manager import ThemeManager, ThemePalette
+from ui.motion import DeferredThemeMixin
 from ui.widgets import (
     FONT_FAMILY,
     bind_clickable_tree,
@@ -47,17 +48,18 @@ class _PlatformHeroCard(ctk.CTkFrame):
         self._hovered = False
         self._linked_account: LinkedAccount | None = None
         self._live_count: int = 0
-        self._total_count: int = 0
-        self._title_size: int = 48
+        self._has_channels: bool = False
+        self._styled_sig: tuple | None = None
+        self._title_size: int = 58
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=24, pady=22)
-        body.grid_rowconfigure((0, 2), weight=1)
-        body.grid_rowconfigure(1, weight=0)
+        body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
 
+        # Başlık kalan alanın tam ortasında durur; canlı sayacı kartın altına sabitlenir.
         center_box = ctk.CTkFrame(body, fg_color="transparent")
-        center_box.grid(row=1, column=0, sticky="ew")
+        center_box.grid(row=0, column=0, sticky="ew")
 
         self.logo_lbl = ctk.CTkLabel(
             center_box,
@@ -66,16 +68,13 @@ class _PlatformHeroCard(ctk.CTkFrame):
             anchor="center",
             justify="center",
         )
-        self.logo_lbl.pack(fill="x", pady=(0, 22))
+        self.logo_lbl.pack(fill="x")
 
-        self.meta_box = ctk.CTkFrame(center_box, fg_color="transparent")
-        self.meta_box.pack(fill="x")
-
-        self.live_pill = ctk.CTkFrame(self.meta_box, corner_radius=12, border_width=1)
-        self.live_pill.pack(pady=(0, 8))
+        self.live_pill = ctk.CTkFrame(body, corner_radius=12, border_width=1)
+        self.live_pill.grid(row=1, column=0, pady=(0, 4))
 
         live_inner = ctk.CTkFrame(self.live_pill, fg_color="transparent")
-        live_inner.pack(padx=12, pady=4)
+        live_inner.pack(padx=18, pady=7)
 
         self.live_dot_lbl = ctk.CTkLabel(
             live_inner,
@@ -87,16 +86,16 @@ class _PlatformHeroCard(ctk.CTkFrame):
         self.live_lbl = ctk.CTkLabel(
             live_inner,
             text=t("home.no_live"),
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
         )
         self.live_lbl.pack(side="left")
 
         self.account_lbl = ctk.CTkLabel(
-            self.meta_box,
+            center_box,
             text=t("home.click_add"),
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
         )
-        self.account_lbl.pack()
+        self.account_lbl.pack(pady=(10, 0))
 
         bind_clickable_tree(
             self,
@@ -108,7 +107,7 @@ class _PlatformHeroCard(ctk.CTkFrame):
     def set_card_size(self, width: int, height: int) -> None:
         w = max(240, int(width))
         h = max(230, int(height))
-        title_size = 38 if (w < 300 or h < 270) else 48
+        title_size = 46 if (w < 300 or h < 270) else 58
         try:
             self.configure(width=w, height=h)
         except Exception:
@@ -134,27 +133,36 @@ class _PlatformHeroCard(ctk.CTkFrame):
         linked_account: LinkedAccount | None,
         live_count: int,
         palette: ThemePalette,
-        total_count: int = 0,
+        has_channels: bool = False,
     ) -> None:
         self._linked_account = linked_account
         self._live_count = max(0, int(live_count or 0))
-        self._total_count = max(0, int(total_count or 0))
-        if self._live_count > 0:
-            self.live_lbl.configure(text=t("home.live_count", count=self._live_count))
-        else:
-            self.live_lbl.configure(text=t("home.no_live"))
+        self._has_channels = bool(has_channels)
+        live_text = t("home.live_count", count=self._live_count) if self._live_count > 0 else t("home.no_live")
+        if live_text != self.live_lbl.cget("text"):
+            self.live_lbl.configure(text=live_text)
 
         if linked_account is not None:
             uname = linked_account.platform_username or linked_account.display_name
-            self.account_lbl.configure(text=t("home.connected", user=uname))
-        elif self._total_count > 0:
-            self.account_lbl.configure(text=t("home.saved_channels", count=self._total_count))
+            account_text = t("home.connected", user=uname)
+        elif self._has_channels:
+            account_text = ""
         else:
-            self.account_lbl.configure(text=t("home.click_add"))
-        self.apply_theme(palette)
+            account_text = t("home.click_add")
+        if account_text != self.account_lbl.cget("text"):
+            self.account_lbl.configure(text=account_text)
+        if account_text and not self.account_lbl.winfo_manager():
+            self.account_lbl.pack(pady=(10, 0))
+        elif not account_text and self.account_lbl.winfo_manager():
+            self.account_lbl.pack_forget()
+
+        sig = (palette.id, self._live_count > 0, linked_account is not None)
+        if sig != self._styled_sig:
+            self.apply_theme(palette)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
+        self._styled_sig = (palette.id, self._live_count > 0, self._linked_account is not None)
         self.configure(
             fg_color=palette.card_hover if self._hovered else palette.card,
             border_color=palette.border_focus if self._hovered else palette.border,
@@ -169,13 +177,12 @@ class _PlatformHeroCard(ctk.CTkFrame):
         else:
             self.live_dot_lbl.configure(text_color=palette.text_muted)
             self.live_lbl.configure(text_color=palette.text_secondary)
-        has_meta = self._linked_account is not None or self._total_count > 0
         self.account_lbl.configure(
-            text_color=palette.text_secondary if has_meta else palette.text_muted
+            text_color=palette.text_secondary if self._linked_account is not None else palette.text_muted
         )
 
 
-class HomeView(ctk.CTkFrame):
+class HomeView(DeferredThemeMixin, ctk.CTkFrame):
     """Ana Sayfa görünümü: dikey ve yatay ortalanmış responsive Kick / Twitch kartları."""
 
     def __init__(self, master: Any, app: "ZenLiveApp") -> None:
@@ -196,7 +203,7 @@ class HomeView(ctk.CTkFrame):
         self._hero_cards: dict[str, _PlatformHeroCard] = {}
         self.rebuild_platform_cards()
 
-        self._unsub = self.theme_manager.subscribe(self.apply_theme)
+        self._unsub = self.theme_manager.subscribe(self._on_theme_changed)
         self._lang_unsub = (
             self.app.language_manager.subscribe(self.apply_language)
             if getattr(self.app, "language_manager", None) is not None
@@ -316,7 +323,7 @@ class HomeView(ctk.CTkFrame):
                 linked_account=linked_map.get(pid),
                 live_count=len(plat_live),
                 palette=palette,
-                total_count=len(plat_all),
+                has_channels=bool(plat_all),
             )
 
     def apply_theme(self, palette: ThemePalette) -> None:

@@ -386,37 +386,40 @@ def _overlay_card_colors(palette: ThemePalette) -> dict[str, str]:
     """Aktif temaya uyumlu yüzen sohbet kartı ve anket çubuğu renk belirteçlerini döner."""
     if palette.id == "oled_black":
         return {
-            "card_bg": "#141518",
-            "card_border": "#24262B",
-            "tile_bg": "#090A0C",
-            "tile_hover": "#23262C",
-            "track_bg": "#1C1F24",
-            "track_border": "#2A2E36",
-            "bar_fill": "#2B303A",
-            "bar_fill_lead": "#3B4252",
-            "lead_border": "#525B6E",
+            "card_bg": "#08090B",
+            "card_border": "#26282E",
+            "tile_bg": "#121317",
+            "tile_hover": "#1E2026",
+            "track_bg": "#121317",
+            "track_border": "#26282E",
+            "bar_fill": "#23262E",
+            "bar_fill_lead": "#363C4A",
+            "lead_border": "#566074",
         }
-    if palette.id == "soft_light" or palette.is_light:
+    ink = palette.text_primary
+    if palette.is_light:
+        track = _blend_hex(palette.surface, ink, 0.045)
         return {
-            "card_bg": "#FFFFFF",
-            "card_border": "#DCE0E6",
-            "tile_bg": "#F1F3F6",
-            "tile_hover": "#E4E8EE",
-            "track_bg": "#F1F3F6",
-            "track_border": "#E2E6EC",
-            "bar_fill": "#E2E7F0",
-            "bar_fill_lead": "#CBD5E1",
-            "lead_border": "#94A3B8",
+            "card_bg": palette.surface,
+            "card_border": _blend_hex(palette.border, ink, 0.10),
+            "tile_bg": track,
+            "tile_hover": _blend_hex(palette.surface, ink, 0.09),
+            "track_bg": track,
+            "track_border": palette.border,
+            "bar_fill": _blend_hex(palette.surface, palette.accent, 0.13),
+            "bar_fill_lead": _blend_hex(palette.surface, palette.accent, 0.24),
+            "lead_border": _blend_hex(palette.border, palette.accent, 0.40),
         }
+    track = _blend_hex(palette.chat_bg, ink, 0.08)
     return {
-        "card_bg": palette.surface_alt,
-        "card_border": palette.border,
-        "tile_bg": palette.bg,
-        "tile_hover": palette.card_hover,
-        "track_bg": palette.card,
-        "track_border": palette.border,
-        "bar_fill": _blend_hex(palette.card, palette.accent, 0.14),
-        "bar_fill_lead": _blend_hex(palette.card, palette.accent, 0.28),
+        "card_bg": _blend_hex(palette.chat_bg, ink, 0.035),
+        "card_border": _blend_hex(palette.chat_bg, ink, 0.16),
+        "tile_bg": track,
+        "tile_hover": _blend_hex(palette.chat_bg, ink, 0.13),
+        "track_bg": track,
+        "track_border": _blend_hex(palette.chat_bg, ink, 0.16),
+        "bar_fill": _blend_hex(track, palette.accent, 0.16),
+        "bar_fill_lead": _blend_hex(track, palette.accent, 0.30),
         "lead_border": _blend_hex(palette.border, palette.accent, 0.45),
     }
 
@@ -2193,6 +2196,12 @@ class _ChatPaneMixin:
                 fg_color=colors["tile_bg"],
                 hover_color=colors["tile_hover"],
                 text_color=palette.text_secondary,
+            )
+            # Kaydırma alanı "transparent" bırakılırsa tuvali Tk'nin beyaz zeminiyle görünür
+            self.chat_emote_scroll.configure(
+                fg_color=colors["card_bg"],
+                scrollbar_button_color=colors["card_border"],
+                scrollbar_button_hover_color=palette.text_muted,
             )
             self._style_emote_picker_tabs(palette, colors)
         self.chat_session_prompt_lbl.configure(text_color=palette.text_secondary)

@@ -18,7 +18,19 @@ _log = logging.getLogger(__name__)
 ACTIVE_SESSION_KEY = "active_session_token"
 _KICK_VOD_CHANNEL_RE = re.compile(r"kick\.com/([^/?#]+)/videos/", re.IGNORECASE)
 _VALID_THEMES = frozenset(
-    {"dark", "light", "oled_black", "zen_dark", "midnight_blue", "soft_light", "cyber_slate"}
+    {
+        "dark",
+        "light",
+        "oled_black",
+        "zen_dark",
+        "midnight_blue",
+        "cyber_slate",
+        "forest_night",
+        "espresso",
+        "plum_velvet",
+        "soft_light",
+        "sandstone",
+    }
 )
 
 
@@ -69,7 +81,7 @@ class AuthService:
         return user
 
     def update_user_theme(self, user_id: int, theme: str) -> User | None:
-        """Kullanıcının tema tercihini (5 tema kimliği veya 'dark'/'light') kaydeder."""
+        """Kullanıcının tema tercihini (kayıtlı bir tema kimliği veya 'dark'/'light') kaydeder."""
         if theme not in _VALID_THEMES:
             return self.db.get_user_by_id(user_id)
         updated = self.db.update_user_theme(user_id, theme)

@@ -45,7 +45,8 @@ from core.poller import LivePoller
 from providers.registry import ProviderRegistry
 from themes.theme_manager import DEFAULT_THEME_ID, THEMES, ThemeManager, ThemePalette
 from ui.home_view import HomeView
-from ui.player_view import PlayerView
+from ui.motion import ScreenTransition
+from ui.player_view import PlayerView, _Win32FullscreenState
 from ui.settings_view import SettingsView
 from ui.topbar import TopBar
 from ui.tray import SystemTrayManager
@@ -58,6 +59,7 @@ from ui.widgets import (
     TwitchFollowImportDialog,
     apply_window_icon,
     ellipsize,
+    install_text_context_menu,
     send_windows_desktop_notification,
 )
 
@@ -108,6 +110,9 @@ class ZenLiveApp(ctk.CTk):
         self._last_focus_sync_ts: float = 0.0
         self._last_home_refresh_sig: Any = None
         self._last_settings_refresh_sig: Any = None
+        self._removed_channel_ts: dict[str, float] = {}
+        self.transition = ScreenTransition(self)
+        self._app_fs = _Win32FullscreenState()
 
         # Pencere başlığı, responsive boyut/DPI sınırları, simge ve Win11 DWM başlık çubuğu
         self.title(APP_NAME)
@@ -174,6 +179,7 @@ class ZenLiveApp(ctk.CTk):
         self._theme_unsub = self.theme_manager.subscribe(self._on_root_theme_changed)
         self.bind("<KeyPress>", self._on_global_keypress, add="+")
         self.bind("<FocusIn>", self._on_window_focus_in, add="+")
+        install_text_context_menu(self, self.theme_manager)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self._setup_ui_wakeup()
@@ -213,10 +219,23 @@ class ZenLiveApp(ctk.CTk):
             self.minsize(min_w, min_h)
         except Exception:
             pass
+        pv = getattr(self, "_player_view", None)
+        if pv is not None and pv._fs_helper.active:
+            def _reapply_fs() -> None:
+                if not getattr(self, "_closing", False) and pv._fs_helper.active:
+                    pv._fs_helper.reapply_bounds(self)
+
+            try:
+                self.after(20, _reapply_fs)
+                self.after(1050, _reapply_fs)
+            except Exception:
+                pass
+        if self.is_app_fullscreen:
+            self.after(20, lambda: self._app_fs.reapply_bounds(self))
         for view in (
             getattr(self, "_home_view", None),
             getattr(self, "_settings_view", None),
-            getattr(self, "_player_view", None),
+            pv,
         ):
             hook = getattr(view, "on_dpi_or_resize_changed", None)
             if callable(hook):
@@ -564,7 +583,7 @@ class ZenLiveApp(ctk.CTk):
             pass
 
     def set_user_theme(self, theme_id: str) -> ThemePalette:
-        """5 temadan birini anında uygular ve kalıcı olarak yazar."""
+        """Kayıtlı temalardan birini tıklanan noktadan yayılan geçişle uygular ve kalıcı olarak yazar."""
         def _persist(resolved_id: str) -> None:
             self.db.set_app_state("global_theme_id", resolved_id)
             user = self.current_user
@@ -575,7 +594,13 @@ class ZenLiveApp(ctk.CTk):
                     self.current_prefs.extra["theme_id"] = resolved_id
                     self.db.save_preferences(self.current_prefs)
 
-        return self.theme_manager.set_theme(theme_id, persist_callback=_persist)
+        if theme_id == self.theme_manager.current_id:
+            return self.theme_manager.set_theme(theme_id, persist_callback=_persist)
+        return self.transition.wipe(
+            self,
+            lambda: self.theme_manager.set_theme(theme_id, persist_callback=_persist),
+            origin=self.winfo_pointerxy(),
+        )
 
     def set_ui_language(self, code: str) -> str:
         """Arayüz dilini anında tüm açık ekranlara uygular ve veritabanına kaydeder."""
@@ -659,6 +684,8 @@ class ZenLiveApp(ctk.CTk):
             return
         if self._player_view is not None and self._player_view._fs_helper.active:
             return
+        if self.is_app_fullscreen:
+            return
         try:
             st = str(self.state()).lower()
             is_zoomed = st == "zoomed"
@@ -676,6 +703,29 @@ class ZenLiveApp(ctk.CTk):
     # ------------------------------------------------------------------
     # Ekran Gezinmesi (Home, Settings, Player)
     # ------------------------------------------------------------------
+
+    @property
+    def is_app_fullscreen(self) -> bool:
+        """Uygulama penceresi (F11) ekranı kaplıyorsa True döner."""
+        helper = getattr(self, "_app_fs", None)
+        return helper is not None and helper.active
+
+    def toggle_app_fullscreen(self) -> None:
+        """F11: pencereyi olduğu gibi ekranı kaplatır veya eski boyutuna döndürür.
+
+        Yayın tam ekrandaysa önce yalnızca yayın küçülür.
+        """
+        if self._closing:
+            return
+        pv = self._player_view
+        if pv is not None and pv._fs_helper.active:
+            pv.exit_fullscreen()
+            return
+        if self._app_fs.active:
+            self._app_fs.leave(self)
+        else:
+            self._persist_window_geometry()
+            self._app_fs.enter(self)
 
     def set_chrome_visible(self, topbar_visible: bool) -> None:
         self._topbar_visible = bool(topbar_visible)
@@ -696,10 +746,10 @@ class ZenLiveApp(ctk.CTk):
     ) -> tuple[Any, ...]:
         ch_list = self.channels if channels is None else channels
         live_counts: dict[str, int] = {}
-        total_counts: dict[str, int] = {}
+        platforms_with_channels: set[str] = set()
         for ch in ch_list:
             plat = (ch.platform or "").strip().lower()
-            total_counts[plat] = total_counts.get(plat, 0) + 1
+            platforms_with_channels.add(plat)
             if ch.is_live:
                 live_counts[plat] = live_counts.get(plat, 0) + 1
         return (
@@ -707,10 +757,10 @@ class ZenLiveApp(ctk.CTk):
             self.language_manager.current_code,
             self._linked_accounts_signature(),
             tuple(sorted(live_counts.items())),
-            tuple(sorted(total_counts.items())),
+            tuple(sorted(platforms_with_channels)),
         )
 
-    def _settings_state_signature(self, channels: list[ChannelInfo] | None = None) -> tuple[Any, ...]:
+    def _settings_state_signature(self) -> tuple[Any, ...]:
         prefs = self.current_prefs
         prefs_sig = (
             (
@@ -718,21 +768,16 @@ class ZenLiveApp(ctk.CTk):
                 prefs.quality,
                 prefs.scaler,
                 bool(prefs.shader_enabled),
+                *(prefs.extra.get(key) for key in ("monitor_resolution", "monitor_panel", "upscale_profile")),
             )
             if prefs is not None
             else None
-        )
-        ch_list = self.channels if channels is None else channels
-        ch_sig = tuple(
-            (c.key, bool(c.is_live), c.category, c.display_name, c.avatar_url or "")
-            for c in ch_list
         )
         return (
             self.theme_manager.current.id,
             self.language_manager.current_code,
             prefs_sig,
             self._linked_accounts_signature(),
-            ch_sig,
         )
 
     def _on_view_container_configure(self, _event: tk.Event) -> None:
@@ -749,6 +794,7 @@ class ZenLiveApp(ctk.CTk):
         if pv.has_active_playback() and not pv.is_mini_player_dismissed:
             was_mini = pv.is_mini_player_active
             pv.enter_mini_player(reset_to_top_left=not was_mini)
+            pv.sync_theme()
             pv.lift()
         else:
             if pv.is_mini_player_active:
@@ -773,9 +819,24 @@ class ZenLiveApp(ctk.CTk):
             if view_name != next_view and view is not None:
                 if view_name == "player" and keep_mini_surface:
                     continue
-                view.grid_remove()
+                if view_name == "settings":
+                    view.park_view()
+                else:
+                    view.grid_remove()
+
+    def _change_view(self, target_view: str, change: Callable[[], None]) -> None:
+        """Ekranı değiştirir; pencere görünürken eski ekran yenisinin üzerinden yumuşakça silinir."""
+        pv = self._player_view
+        fullscreen = pv is not None and (pv._fs_helper.active or pv._theater_mode)
+        if not self.active_view_name or self.active_view_name == target_view or fullscreen:
+            change()
+            return
+        self.transition.fade(self.view_container, change)
 
     def show_home(self) -> None:
+        self._change_view("home", self._show_home_now)
+
+    def _show_home_now(self) -> None:
         if self.current_user is None:
             self.auth_service.ensure_default_workspace()
         self._hide_all_views("home")
@@ -786,6 +847,7 @@ class ZenLiveApp(ctk.CTk):
             self._last_home_refresh_sig = None
         elif self._home_view.winfo_manager() != "grid" or not self._home_view.winfo_ismapped():
             self._home_view.grid(row=0, column=0, sticky="nsew")
+        self._home_view.sync_theme()
         self._home_view.lift()
 
         self.active_view_name = "home"
@@ -800,16 +862,18 @@ class ZenLiveApp(ctk.CTk):
         self._sync_mini_player_for_view("home")
 
     def show_settings(self, tab: str | None = None) -> None:
+        self._change_view("settings", lambda: self._show_settings_now(tab))
+
+    def _show_settings_now(self, tab: str | None = None) -> None:
         if self.current_user is None:
             self.auth_service.ensure_default_workspace()
         self._hide_all_views("settings")
         self.set_chrome_visible(True)
         if self._settings_view is None:
             self._settings_view = SettingsView(self.view_container, self)
-            self._settings_view.grid(row=0, column=0, sticky="nsew")
             self._last_settings_refresh_sig = None
-        elif self._settings_view.winfo_manager() != "grid" or not self._settings_view.winfo_ismapped():
-            self._settings_view.grid(row=0, column=0, sticky="nsew")
+        self._settings_view.show_view()
+        self._settings_view.sync_theme()
         self._settings_view.lift()
 
         self.active_view_name = "settings"
@@ -817,7 +881,7 @@ class ZenLiveApp(ctk.CTk):
         self.topbar.set_navigation_state("settings", None)
         self.update_window_title()
 
-        sig = self._settings_state_signature(self.channels)
+        sig = self._settings_state_signature()
         if sig != self._last_settings_refresh_sig:
             self._last_settings_refresh_sig = sig
             self._settings_view.refresh_content(self.channels)
@@ -827,6 +891,14 @@ class ZenLiveApp(ctk.CTk):
         self._sync_mini_player_for_view("settings")
 
     def open_platform(
+        self,
+        platform_id: str,
+        channel: ChannelInfo | None = None,
+        vod: VodInfo | None = None,
+    ) -> None:
+        self._change_view("player", lambda: self._open_platform_now(platform_id, channel=channel, vod=vod))
+
+    def _open_platform_now(
         self,
         platform_id: str,
         channel: ChannelInfo | None = None,
@@ -848,6 +920,7 @@ class ZenLiveApp(ctk.CTk):
                 self._player_view.exit_mini_player(restore_grid=True, reset_pos=True)
             if self._player_view.winfo_manager() != "grid" or not self._player_view.winfo_ismapped():
                 self._player_view.grid(row=0, column=0, sticky="nsew")
+        self._player_view.sync_theme()
         self._player_view.lift()
 
         self.active_view_name = "player"
@@ -945,8 +1018,43 @@ class ZenLiveApp(ctk.CTk):
             self.channels = []
         else:
             self.channels = self.db.list_channels(user.id)
+            for ch in self.channels:
+                self._removed_channel_ts.pop(ch.key.lower(), None)
         self._broadcast_channels_updated(self.channels)
         return self.channels
+
+    def remove_channel(self, channel: ChannelInfo) -> None:
+        """Kanalı takip listesinden siler; bildirim tercihi de silinir ve açık listeler hemen güncellenir."""
+        user = self.current_user
+        if user is None:
+            return
+        self.db.remove_channel(user.id, channel.platform, channel.channel_slug)
+        self.db.checkpoint()
+        key = channel.key.lower()
+        self._removed_channel_ts[key] = time.monotonic()
+        self._drop_muted_channels({key})
+        self.reload_channels_from_db()
+
+    def prune_muted_channels(self, platform: str) -> None:
+        """Kullanıcının listesini temizlediği platformda artık bulunmayan kanalların tercihlerini siler."""
+        prefix = f"{(platform or '').strip().lower()}:"
+        known = {ch.key.lower() for ch in self.channels}
+        self._drop_muted_channels(
+            {key for key in self._muted_channel_keys() if key.startswith(prefix) and key not in known}
+        )
+
+    def _muted_channel_keys(self) -> set[str]:
+        if self.current_prefs is None:
+            return set()
+        raw = self.current_prefs.extra.get("muted_notif_channels") or ()
+        return {str(k).strip().lower() for k in raw if str(k).strip()}
+
+    def _drop_muted_channels(self, keys: set[str]) -> None:
+        muted = self._muted_channel_keys()
+        if self.current_prefs is None or not (muted & keys):
+            return
+        self.current_prefs.extra["muted_notif_channels"] = sorted(muted - keys)
+        self.save_user_preferences(self.current_prefs, sync_player=False)
 
     def trigger_refresh(self, sync_follows: bool = False) -> None:
         if self.current_user is None:
@@ -957,7 +1065,10 @@ class ZenLiveApp(ctk.CTk):
     def _on_poller_channels_updated(self, channels: list[ChannelInfo]) -> None:
         if self._closing or self.current_user is None:
             return
-        self.channels = list(channels)
+        # Silme anında yolda olan bir canlılık sonucu, az önce kaldırılan kanalı geri getirmemeli.
+        now = time.monotonic()
+        self._removed_channel_ts = {k: ts for k, ts in self._removed_channel_ts.items() if now - ts < 8.0}
+        self.channels = [ch for ch in channels if ch.key.lower() not in self._removed_channel_ts]
         if self._player_view is not None:
             try:
                 self._player_view.stop_refresh_spin()
@@ -966,6 +1077,7 @@ class ZenLiveApp(ctk.CTk):
         self._broadcast_channels_updated(self.channels)
 
     def _broadcast_channels_updated(self, channels: list[ChannelInfo]) -> None:
+        """Yeni kanal verisini dağıtır; her bileşen yalnızca kendisinde değişen parçayı çizer."""
         self.topbar.update_channels(channels)
         self._tray.update_channels(channels)
         if self._home_view is not None and self.active_view_name == "home":
@@ -973,11 +1085,8 @@ class ZenLiveApp(ctk.CTk):
             if home_sig != self._last_home_refresh_sig:
                 self._last_home_refresh_sig = home_sig
                 self._home_view.refresh_content(channels)
-        if self._settings_view is not None and self.active_view_name == "settings":
-            sett_sig = self._settings_state_signature(channels)
-            if sett_sig != self._last_settings_refresh_sig:
-                self._last_settings_refresh_sig = sett_sig
-                self._settings_view.refresh_content(channels)
+        if self._settings_view is not None:
+            self._settings_view.on_channels_updated(channels)
         if self._player_view is not None:
             self._player_view.refresh_channels(channels)
 
@@ -987,11 +1096,7 @@ class ZenLiveApp(ctk.CTk):
         if self.current_prefs is not None:
             if not self.current_prefs.notifications_enabled:
                 return
-            muted = {
-                str(k).strip().lower()
-                for k in (self.current_prefs.extra.get("muted_notif_channels") or ())
-            }
-            if channel.key.lower() in muted:
+            if channel.key.lower() in self._muted_channel_keys():
                 return
         prov = self.registry.get(channel.platform)
         plat_name = prov.platform_meta.display_name if prov else channel.platform.capitalize()
@@ -1114,6 +1219,8 @@ class ZenLiveApp(ctk.CTk):
 
         self.db.checkpoint()
         self.reload_channels_from_db()
+        if replace_existing:
+            self.prune_muted_channels("kick")
         self.trigger_refresh(sync_follows=True)
         self.toast.show(
             f"Kick: {len(entries)} güncel kanal içe aktarıldı, canlı yayınlar taranıyor.",
@@ -1212,6 +1319,8 @@ class ZenLiveApp(ctk.CTk):
 
         self.db.checkpoint()
         self.reload_channels_from_db()
+        if replace_existing:
+            self.prune_muted_channels("twitch")
         self.trigger_refresh(sync_follows=True)
         self.toast.show(
             f"Twitch: {len(entries)} güncel kanal içe aktarıldı, canlı yayınlar taranıyor.",
@@ -1244,6 +1353,12 @@ class ZenLiveApp(ctk.CTk):
         )
 
     def _on_global_keypress(self, event: tk.Event) -> None:
+        if event.keysym == "F11":
+            self.toggle_app_fullscreen()
+            return
+        if event.keysym == "Escape" and self.active_view_name != "player" and self.is_app_fullscreen:
+            self.toggle_app_fullscreen()
+            return
         if self.active_view_name == "player" and self._player_view is not None:
             self._player_view.handle_keypress(event)
 
@@ -1336,6 +1451,7 @@ class ZenLiveApp(ctk.CTk):
             self.lift()
             self.focus_force()
             self.theme_manager.apply_win11_titlebar(self)
+            self._app_fs.reapply_bounds(self)
         except Exception:
             pass
         if (

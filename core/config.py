@@ -16,7 +16,7 @@ from typing import Any
 from core.build_flags import PUBLIC_RELEASE as _BUILD_PUBLIC_RELEASE
 
 APP_NAME: str = "ZenLive"
-APP_VERSION: str = "1.0.2"
+APP_VERSION: str = "1.0.3"
 NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -49,7 +49,6 @@ class UpscaleProfileOption:
 
     id: str
     name: str
-    short_label: str
     description: str
     shaders: tuple[str, ...]
     gpu_tier: str
@@ -219,185 +218,140 @@ def describe_monitor_tuning(
     return t(key, res=res_lbl)
 
 
+# Eski sürümlerin profil kimlikleri ve bugünkü karşılıkları
+_LEGACY_UPSCALE_IDS: dict[str, str] = {
+    "enhance_1080": "enhance",
+    "cas_cfl_1080": "sharp",
+    "cas_sharp_1080": "sharp_plus",
+    "fsrcnnx8": "ai",
+    "fsrcnnx16_cfl": "ai_sharp",
+    "artcnn16_cfl": "ai_sharp",
+    "artcnn32_sharp": "ai_sharp",
+    "artcnn32_dn_ultra": "ai_ultra",
+}
+# Seçilen çözünürlükte bulunmayan profilin yerine geçen en yakın profil
+_NEAREST_UPSCALE_IDS: dict[str, str] = {
+    "ai": "sharp",
+    "ai_sharp": "sharp_plus",
+    "ai_ultra": "sharp_plus",
+    "sharp_plus": "sharp",
+}
+
+
 def get_upscale_options_for_monitor(
     resolution: str = "1080p",
     panel: str = "ips_va",
 ) -> list[UpscaleProfileOption]:
-    """Seçilen monitör özelliklerine uygun yapay zeka upscale ve görüntü profillerini döner."""
+    """Seçilen çözünürlüğün profillerini, işlemsiz varsayılandan en ağır GPU yüküne doğru döner."""
     res, pan = _normalize_monitor_specs(resolution, panel)
     is_oled = pan == "oled"
-    grain = 16 if is_oled else 22
-    deband_iters = 3 if is_oled else 2
-    cas_gentle = 0.22 if is_oled else 0.34
-    cas_mid = 0.26 if is_oled else 0.40
-    dither_pref = "error-diffusion" if is_oled else "fruit"
+    is_4k = res == "2160p"
+    label = "4K" if is_4k else res
+    clean: dict[str, Any] = {
+        "deband": True,
+        "deband_iterations": 3 if is_oled else 2,
+        "deband_grain": 16 if is_oled else 22,
+        "dither": "error-diffusion" if is_oled else "fruit",
+    }
 
-    off_opt = UpscaleProfileOption(
-        id="off",
-        name="Kapalı (Doğal Görüntü)",
-        short_label="Kapalı",
-        description="Ek AI shader veya renk/keskinlik filtresi uygulanmaz; yalnızca seçili GPU ölçekleyici kullanılır.",
-        shaders=(),
-        gpu_tier="Çok Düşük",
-        gpu_requirement="Tüm GPU'lar / Dahili Grafik (iGPU)",
-        recommended=False,
-        badge_text="",
-        deband=False,
-        dither="fruit",
-        sigmoid=False,
-    )
+    def option(profile_id: str, title: str, description: str, **extra: Any) -> UpscaleProfileOption:
+        name = f"{label} {title}"
+        return UpscaleProfileOption(id=profile_id, name=name, description=description, **extra)
 
+    options = [
+        option(
+            "off",
+            "Varsayılan",
+            "Yayını olduğu gibi oynatır. Yalnızca seçili GPU ölçekleyici kullanılır.",
+            shaders=(),
+            gpu_tier="Çok Düşük",
+            gpu_requirement="Tüm GPU'lar / Dahili Grafik (iGPU)",
+            sigmoid=False,
+        ),
+        option(
+            "enhance",
+            "Temiz Görüntü",
+            "Renk kenarlarını netleştirir ve karanlık sahnelerdeki bantlanmayı giderir. Keskinleştirme yapmaz.",
+            shaders=("CfL_Prediction.glsl",),
+            gpu_tier="Düşük",
+            gpu_requirement="GTX 1650 / RX 580 / RX 6500 XT+ (4 GB VRAM)",
+            **clean,
+        ),
+        option(
+            "sharp",
+            "Keskin",
+            "Temiz Görüntü'ye dengeli keskinleştirme (AMD CAS) ekler.",
+            shaders=("CfL_Prediction.glsl", "CAS.glsl"),
+            gpu_tier="Düşük",
+            gpu_requirement="GTX 1650 / RX 580 / RX 6500 XT+ (4 GB VRAM)",
+            recommended=res == "1080p",
+            badge_text="Önerilen" if res == "1080p" else "",
+            cas_sharpness=0.40 if is_oled else 0.55,
+            **clean,
+        ),
+    ]
     if res == "1080p":
-        return [
-            off_opt,
-            UpscaleProfileOption(
-                id="cas_cfl_1080",
-                name="Netlik & Renk (CfL + CAS + Deband)",
-                short_label="CfL + CAS",
-                description="1080p yayında 4:2:0 renkleri CfL ile keskinleştirir, şeritlenmeyi giderir ve ince dokuları netleştirir.",
+        options.append(
+            option(
+                "sharp_plus",
+                "Çok Keskin",
+                "Temiz Görüntü'ye güçlü keskinleştirme ekler. Sıkıştırma izleri daha görünür olabilir.",
                 shaders=("CfL_Prediction.glsl", "CAS.glsl"),
                 gpu_tier="Düşük",
                 gpu_requirement="GTX 1650 / RX 580 / RX 6500 XT+ (4 GB VRAM)",
-                recommended=True,
-                badge_text="OLED İçin Önerilen" if is_oled else "1080p İçin Önerilen",
-                deband=True,
-                deband_iterations=deband_iters,
-                deband_grain=grain,
-                dither=dither_pref,
-                cas_sharpness=cas_mid,
-            ),
-            UpscaleProfileOption(
-                id="fsrcnnx8",
-                name="Dengeli AI (FSRCNNX 8 + Deband)",
-                short_label="FSRCNNX 8",
-                description="720p/936p yayınları 1080p ekrana hafif yapay zeka ağıyla büyütür ve renk şeritlerini azaltır.",
-                shaders=("FSRCNNX_x2_8-0-4-1.glsl",),
-                gpu_tier="Orta",
-                gpu_requirement="GTX 1660 / RTX 2060 / RX 5600 XT+ (6 GB VRAM)",
-                deband=True,
-                deband_iterations=deband_iters,
-                deband_grain=grain,
-                dither=dither_pref,
-            ),
-            UpscaleProfileOption(
-                id="artcnn16_cfl",
-                name="ArtCNN 16 + CfL (720p/936p Yayınlar İçin)",
-                short_label="ArtCNN 16 + CfL",
-                description="Düşük çözünürlüklü yayınlarda kenar ve yazıları yüksek kaliteli CNN + CfL zinciriyle yeniden oluşturur.",
-                shaders=("ArtCNN_C4F16.glsl", "CfL_Prediction.glsl"),
-                gpu_tier="Yüksek",
-                gpu_requirement="RTX 3060 / RX 6650 XT / RX 7600+ (8 GB VRAM)",
-                deband=True,
-                deband_iterations=deband_iters,
-                deband_grain=grain,
-                dither="error-diffusion",
-            ),
-        ]
+                cas_sharpness=0.80 if is_oled else 1.0,
+                **clean,
+            )
+        )
+        return options
 
-    is_4k = res == "2160p"
-    req_fsrcnnx8 = (
-        "GTX 1660 Super / RTX 2060 / RX 6600+ (6 GB VRAM)"
-        if is_4k
-        else "GTX 1660 / RTX 2060 / RX 5600 XT+ (6 GB VRAM)"
-    )
-    req_fsrcnnx16 = (
-        "RTX 3060 Ti / RTX 4060 Ti / RX 6800+ (8–12 GB VRAM)"
-        if is_4k
-        else "RTX 3060 / RTX 4060 / RX 6700 XT+ (8 GB VRAM)"
-    )
-    req_artcnn16 = (
-        "RTX 3070 / RTX 4070 / RX 7700 XT+ (12 GB VRAM)"
-        if is_4k
-        else "RTX 3060 Ti / RTX 4060 Ti / RX 7700 XT+ (8 GB VRAM)"
-    )
-    req_artcnn32 = (
-        "RTX 4070 Ti / RX 7900 XT / RX 9070+ (12–16 GB VRAM)"
-        if is_4k
-        else "RTX 3080 / RTX 4070 / RX 7800 XT / RX 9070+ (12 GB VRAM)"
-    )
-    req_artcnn32_dn = (
-        "RTX 4080 / RTX 5070 Ti / RX 7900 XTX / RX 9070 XT+ (16 GB VRAM)"
-        if is_4k
-        else "RTX 4070 Ti / RX 7900 XT / RX 9070 XT+ (12–16 GB VRAM)"
-    )
-
-    sharp_badge = "" if (is_oled or is_4k) else "2K İçin Önerilen"
-    ultra_badge = ("4K OLED İçin Önerilen" if is_oled else "4K İçin Önerilen") if is_4k else ("2K OLED İçin Önerilen" if is_oled else "")
-
-    return [
-        off_opt,
-        UpscaleProfileOption(
-            id="fsrcnnx8",
-            name="Dengeli AI (FSRCNNX 8 + Deband)",
-            short_label="FSRCNNX 8",
-            description="Hızlı ve düşük yükte AI büyütme + karanlık sahne şeritlenmesini azaltan temel deband filtresi.",
-            shaders=("FSRCNNX_x2_8-0-4-1.glsl",),
-            gpu_tier="Düşük",
-            gpu_requirement=req_fsrcnnx8,
-            deband=True,
-            deband_iterations=deband_iters,
-            deband_grain=grain,
-            dither=dither_pref,
-        ),
-        UpscaleProfileOption(
-            id="fsrcnnx16_cfl",
-            name="Yüksek AI (FSRCNNX 16 + CfL + Deband)",
-            short_label="FSRCNNX 16 + CfL",
-            description="16 kanallı FSRCNNX büyütme ve CfL renk tahmini ile daha net dokular ve renkli oyun yazıları.",
-            shaders=("FSRCNNX_x2_16-0-4-1.glsl", "CfL_Prediction.glsl"),
+    # Sinir ağı görüntüyü iki katına büyüttüğü için tek CAS geçişi ekranda zor seçilir; iki kez uygulanır
+    options += [
+        option(
+            "ai",
+            "AI",
+            "Hafif bir sinir ağı (FSRCNNX 8) görüntüyü iki katına büyütür, sonra ekrana sığdırır.",
+            shaders=("FSRCNNX_x2_8-0-4-1.glsl", "CfL_Prediction.glsl"),
             gpu_tier="Orta",
-            gpu_requirement=req_fsrcnnx16,
-            deband=True,
-            deband_iterations=deband_iters,
-            deband_grain=grain,
-            dither=dither_pref,
+            gpu_requirement=(
+                "GTX 1660 Super / RTX 2060 / RX 6600+ (6 GB VRAM)"
+                if is_4k
+                else "GTX 1660 / RTX 2060 / RX 5600 XT+ (6 GB VRAM)"
+            ),
+            recommended=True,
+            badge_text="Önerilen",
+            **clean,
         ),
-        UpscaleProfileOption(
-            id="artcnn16_cfl",
-            name="ArtCNN Dengeli (ArtCNN C4F16 + CfL + Deband)",
-            short_label="ArtCNN 16 + CfL",
-            description="Modern ArtCNN mimarisiyle FSRCNNX'e kıyasla daha temiz kenarlar, CfL renk ve error-diffusion.",
-            shaders=("ArtCNN_C4F16.glsl", "CfL_Prediction.glsl"),
-            gpu_tier="Orta-Yüksek",
-            gpu_requirement=req_artcnn16,
-            deband=True,
-            deband_iterations=deband_iters,
-            deband_grain=grain,
-            dither="error-diffusion",
-        ),
-        UpscaleProfileOption(
-            id="artcnn32_sharp",
-            name="ArtCNN Keskin (ArtCNN C4F32 + CfL + CAS + Deband)",
-            short_label="ArtCNN 32 + CAS",
-            description="32 filtreli ArtCNN + CfL + AMD CAS keskinleştirme ile en yüksek kenar ve doku keskinliği.",
-            shaders=("ArtCNN_C4F32.glsl", "CfL_Prediction.glsl", "CAS.glsl"),
+        option(
+            "ai_sharp",
+            "AI Keskin",
+            "Daha büyük bir sinir ağıyla (FSRCNNX 16) büyütür ve keskinleştirme ekler.",
+            shaders=("FSRCNNX_x2_16-0-4-1.glsl", "CfL_Prediction.glsl", "CAS.glsl", "CAS.glsl"),
             gpu_tier="Yüksek",
-            gpu_requirement=req_artcnn32,
-            recommended=(not is_oled and not is_4k),
-            badge_text=sharp_badge,
-            deband=True,
-            deband_iterations=deband_iters,
-            deband_grain=grain,
-            dither="error-diffusion",
-            cas_sharpness=cas_mid,
+            gpu_requirement=(
+                "RTX 3060 Ti / RTX 4060 Ti / RX 6800+ (8–12 GB VRAM)"
+                if is_4k
+                else "RTX 3060 / RTX 4060 / RX 6700 XT+ (8 GB VRAM)"
+            ),
+            cas_sharpness=0.30 if is_oled else 0.45,
+            **clean,
         ),
-        UpscaleProfileOption(
-            id="artcnn32_dn_ultra",
-            name="Ultra Yayın Temizleme (ArtCNN C4F32 DN + CfL + CAS + Deband)",
-            short_label="Ultra ArtCNN DN",
-            description="Sıkıştırma bloklanmasını temizleyen ArtCNN DN + CfL + 3x near-black deband + hafif CAS zinciri.",
-            shaders=("ArtCNN_C4F32_DN.glsl", "CfL_Prediction.glsl", "CAS.glsl"),
+        option(
+            "ai_ultra",
+            "AI Ultra",
+            "En ağır sinir ağı (ArtCNN C4F32 DN). Büyütürken sıkıştırma bloklarını temizler, sonra ayrıntıları keskinleştirir.",
+            shaders=("ArtCNN_C4F32_DN.glsl", "CfL_Prediction.glsl", "CAS.glsl", "CAS.glsl"),
             gpu_tier="Ultra",
-            gpu_requirement=req_artcnn32_dn,
-            recommended=(is_oled or is_4k),
-            badge_text=ultra_badge,
-            deband=True,
-            deband_iterations=3,
-            deband_grain=grain,
-            dither="error-diffusion",
-            cas_sharpness=cas_gentle,
+            gpu_requirement=(
+                "RTX 4080 / RTX 5070 Ti / RX 7900 XTX / RX 9070 XT+ (16 GB VRAM)"
+                if is_4k
+                else "RTX 4070 Ti / RX 7900 XT / RX 9070 XT+ (12–16 GB VRAM)"
+            ),
+            cas_sharpness=0.85 if is_oled else 0.95,
+            **{**clean, "deband_iterations": 3, "dither": "error-diffusion"},
         ),
     ]
+    return options
 
 
 def resolve_upscale_profile(
@@ -407,22 +361,16 @@ def resolve_upscale_profile(
     resolution: str = "1080p",
     panel: str = "ips_va",
 ) -> UpscaleProfileOption:
-    """Kullanıcının kayıtlı profil kimliğini monitörüne uygun geçerli UpscaleProfileOption'a çözümler."""
+    """Kayıtlı profil kimliğini seçili çözünürlüğün profiline çözümler; kayıt yoksa varsayılanı döner."""
     options = get_upscale_options_for_monitor(resolution, panel)
-    if not shader_enabled:
-        return options[0]
     wanted = (profile_id or "").strip().lower()
-    if wanted:
-        for opt in options:
-            if opt.id == wanted:
-                return opt
-    for opt in options:
-        if opt.id == "fsrcnnx8":
-            return opt
-    for opt in options:
-        if opt.recommended:
-            return opt
-    return options[0]
+    if not shader_enabled or not wanted:
+        return options[0]
+    by_id = {opt.id: opt for opt in options}
+    wanted = _LEGACY_UPSCALE_IDS.get(wanted, wanted)
+    if wanted not in by_id:
+        wanted = _NEAREST_UPSCALE_IDS.get(wanted, "")
+    return by_id.get(wanted) or next((opt for opt in options if opt.recommended), options[0])
 
 
 def find_shader() -> str:

@@ -171,6 +171,9 @@ _GQL_LIVE_DVR_QUERY = (
 )
 
 
+# twitch.tv "Takip Edilenler" sayfasının kullandığı kayıtlı sorgu; el yazısı sorgu listeyi boş döndürebilir
+_GQL_CHANNEL_FOLLOWS_HASH: str = "eecf815273d3d949e5cf0085cc5084cd8a1b5b7b6f7990cf43cb0beadf546907"
+
 _GQL_FOLLOWED_QUERY = (
     "query($limit: Int!, $cursor: Cursor) {"
     "  currentUser {"
@@ -976,7 +979,26 @@ class TwitchProvider(BasePlatformProvider):
                 except (ProviderAuthError, ProviderApiError) as helix_exc:
                     _log.debug("Twitch Helix session follow fallback (%s)", helix_exc)
 
-        # Yol 2: GQL geri dönüşü (Client-Integrity engeli açıkça bildirilir)
+        # Yol 2: sitenin kendi kayıtlı sorgusu; Yol 3: açık GQL sorgusu
+        failure: Exception | None = None
+        for persisted in (True, False):
+            try:
+                return self._fetch_session_follows(tok, persisted=persisted)
+            except ProviderAuthError as exc:
+                failure = exc
+                if v_status != 200:
+                    break
+            except ProviderApiError as exc:
+                # Twitch'in bildirdiği ilk somut neden, sonraki genel hatadan daha açıklayıcıdır
+                if failure is None or isinstance(failure, ProviderAuthError):
+                    failure = exc
+        _log.warning("Twitch oturumuyla takip listesi alınamadı: %s", failure)
+        if raise_on_error and failure is not None:
+            raise failure
+        return []
+
+    def _fetch_session_follows(self, tok: str, *, persisted: bool) -> list[ChannelInfo]:
+        """Takip listesini GQL ile sayfa sayfa çeker; liste gelmezse nedenini taşıyan bir hata yükseltir."""
         results: list[ChannelInfo] = []
         seen: set[str] = set()
         seen_cursors: set[str] = set()
@@ -984,58 +1006,58 @@ class TwitchProvider(BasePlatformProvider):
         now = time.time()
 
         for _ in range(30):
-            status, payload = self._gql_post_auth(
-                {
+            if persisted:
+                variables: dict[str, Any] = {"limit": 100, "order": "ASC"}
+                if cursor:
+                    variables["cursor"] = cursor
+                request: dict[str, Any] = {
+                    "operationName": "ChannelFollows",
+                    "variables": variables,
+                    "extensions": {
+                        "persistedQuery": {"version": 1, "sha256Hash": _GQL_CHANNEL_FOLLOWS_HASH}
+                    },
+                }
+            else:
+                request = {
                     "query": _GQL_FOLLOWED_QUERY,
                     "variables": {"limit": 100, "cursor": cursor},
-                },
-                tok,
-                timeout=10.0,
-            )
+                }
+            status, payload = self._gql_post_auth(request, tok, timeout=10.0)
             if status in (401, 403):
-                _log.warning("Twitch GQL currentUser returned HTTP %s", status)
-                if raise_on_error:
-                    raise ProviderAuthError("Twitch auth-token geçersiz veya süresi dolmuş")
-                return []
+                raise ProviderAuthError("Twitch auth-token geçersiz veya süresi dolmuş")
+            if status == 0:
+                raise ProviderApiError("Twitch'e bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.")
             if status != 200:
-                _log.warning("Twitch GQL follows failed (status=%s)", status)
-                if raise_on_error:
-                    raise ProviderApiError(f"Twitch followed HTTP {status}")
-                return []
+                raise ProviderApiError(f"Twitch takip listesi için HTTP {status} hatası döndürdü.")
 
-            errors = payload.get("errors")
-            if isinstance(errors, list):
-                for err in errors:
-                    if not isinstance(err, dict):
-                        continue
-                    msg = str(err.get("message") or "").lower()
-                    ext = err.get("extensions") if isinstance(err.get("extensions"), dict) else {}
-                    code = str(ext.get("code") or "").lower()
-                    if "integrity" in msg or "integrity" in code:
-                        _log.warning("Twitch GQL blocked by integrity check (%s)", code or msg)
-                        if raise_on_error:
-                            raise ProviderApiError(
-                                "Twitch güvenlik doğrulaması (Client-Integrity) otomatik oturum "
-                                "sorgusunu engelledi. Lütfen 'Listeden İçe Aktar' seçeneğini kullanın."
-                            )
-                        return []
+            reason = ""
+            for err in payload.get("errors") or ():
+                if not isinstance(err, dict):
+                    continue
+                msg = str(err.get("message") or "").strip()
+                ext = err.get("extensions") if isinstance(err.get("extensions"), dict) else {}
+                code = str(ext.get("code") or "")
+                if "integrity" in msg.lower() or "integrity" in code.lower():
+                    raise ProviderApiError(
+                        "Twitch güvenlik doğrulaması (Client-Integrity) takip listesi sorgusunu engelledi. "
+                        "Listenizi 'Takip Listesini Aktar' ile ekleyebilirsiniz."
+                    )
+                reason = reason or msg
 
             data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-            current_user = data.get("currentUser")
-            if not isinstance(current_user, dict):
-                _log.warning("Twitch GQL currentUser is null (token rejected or expired)")
-                if raise_on_error:
-                    raise ProviderAuthError("Twitch auth-token geçersiz veya süresi dolmuş")
-                return []
+            viewer = data.get("user") or data.get("currentUser")
+            if not isinstance(viewer, dict):
+                if reason:
+                    raise ProviderApiError(f"Twitch takip listesini vermedi ({reason[:80]}).")
+                raise ProviderAuthError("Twitch auth-token geçersiz veya süresi dolmuş")
 
-            follows = current_user.get("follows") if isinstance(current_user.get("follows"), dict) else None
+            follows = viewer.get("follows")
             if not isinstance(follows, dict):
-                if raise_on_error:
-                    raise ProviderApiError(
-                        "Twitch takip listesi yanıtı alınamadı. Lütfen 'Listeden İçe Aktar' "
-                        "seçeneğini kullanın."
-                    )
-                return []
+                detail = f" ({reason[:80]})" if reason else ""
+                raise ProviderApiError(
+                    f"Jetonunuz geçerli, ancak Twitch takip listesini vermedi{detail}. "
+                    "Listenizi 'Takip Listesini Aktar' ile ekleyebilirsiniz."
+                )
             edges = follows.get("edges") if isinstance(follows.get("edges"), list) else []
             last_cursor = ""
             for edge in edges:
@@ -1614,6 +1636,13 @@ class TwitchProvider(BasePlatformProvider):
                 proxies = [proxy] if proxy is not None else []
         for proxy in proxies:
             proxy.stop()
+
+    def is_stream_proxy_active(self, channel_slug: str) -> bool:
+        """Kanalın Twitch canlı proxy'si hâlâ veri akıtıyorsa True döner."""
+        slug = self.normalize_channel(channel_slug) or channel_slug.strip().lower()
+        with self._proxy_lock:
+            proxy = self._live_proxies.get(slug)
+        return proxy is not None and proxy.is_streaming()
 
     def pause_stream_proxy(self, channel_slug: str | None = None) -> bool:
         """Arka plan Twitch sekmesinin Streamlink alt sürecini duraklatır."""

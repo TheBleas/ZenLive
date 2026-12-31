@@ -1,4 +1,4 @@
-"""ZenLive kanal bazlı VOD paneli: Kick VOD ve Twitch VOD için ayrı tasarımlar."""
+"""ZenLive kanal bazlı VOD paneli: tema uyumlu Kick ve Twitch geçmiş yayın kartları."""
 
 from __future__ import annotations
 
@@ -15,7 +15,10 @@ from core.i18n import t
 from core.models import ChannelInfo, VodInfo
 from themes.theme_manager import ThemeManager, ThemePalette
 from ui.widgets import (
+    BADGE_RADIUS,
+    BTN_RADIUS,
     FONT_FAMILY,
+    apply_hover_border,
     bind_clickable_tree,
     ellipsize,
     extract_initials,
@@ -29,9 +32,20 @@ if TYPE_CHECKING:
 
 __all__ = ["ChannelVodPanel"]
 
+_BOX_RADIUS = 14
+_BOX_PAD = 6
+_THUMB_RADIUS = 9
+
+
+def _platform_accent(platform: str, palette: ThemePalette) -> str:
+    """Platform rengini etkin tema zemininde okunur kalacak tonda döner."""
+    if platform == "kick":
+        return "#15803D" if palette.is_light else "#53FC18"
+    return "#772CE8" if palette.is_light else "#A970FF"
+
 
 class ChannelVodPanel(ctk.CTkFrame):
-    """Seçilen kanalın geçmiş yayınlarını (VOD) platforma özel tasarımla sunan panel."""
+    """VOD listesi sekmesinin içeriği: kanal başlığı ve geçmiş yayın kartları."""
 
     def __init__(
         self,
@@ -40,8 +54,6 @@ class ChannelVodPanel(ctk.CTkFrame):
         theme_manager: ThemeManager,
         on_select_vod: Callable[[VodInfo], None],
         on_watch_live: Callable[[ChannelInfo], None],
-        on_open_url: Callable[[str], None],
-        on_close: Callable[[], None],
         on_middle_click_vod: Callable[[VodInfo], None] | None = None,
         on_middle_click_live: Callable[[ChannelInfo], None] | None = None,
     ) -> None:
@@ -50,8 +62,6 @@ class ChannelVodPanel(ctk.CTkFrame):
         self.theme_manager = theme_manager
         self._on_select_vod = on_select_vod
         self._on_watch_live = on_watch_live
-        self._on_open_url = on_open_url
-        self._on_close = on_close
         self._on_middle_click_vod = on_middle_click_vod
         self._on_middle_click_live = on_middle_click_live
 
@@ -60,6 +70,7 @@ class ChannelVodPanel(ctk.CTkFrame):
         self._vods: list[VodInfo] = []
         self._loading: bool = False
         self._render_gen: int = 0
+        self._render_sig: tuple[Any, ...] | None = None
         self._cols: int = 4
         self._resize_after_id: str | None = None
         self._card_widgets: list[ctk.CTkFrame] = []
@@ -71,13 +82,13 @@ class ChannelVodPanel(ctk.CTkFrame):
         # ------------------------------------------------------------------
         # Üst Başlık Şeridi
         # ------------------------------------------------------------------
-        self.header = ctk.CTkFrame(self, height=58, corner_radius=0, border_width=0)
+        # Yükseklik içerikten gelir; sabit yükseklik alt satırı (yayın sayısı) kırpıyordu.
+        self.header = ctk.CTkFrame(self, height=10, corner_radius=0, border_width=0)
         self.header.grid(row=0, column=0, sticky="ew")
-        self.header.grid_propagate(False)
         self.header.grid_columnconfigure(1, weight=1)
 
         left_box = ctk.CTkFrame(self.header, fg_color="transparent")
-        left_box.grid(row=0, column=0, padx=(18, 12), pady=10, sticky="w")
+        left_box.grid(row=0, column=0, padx=(18, 12), pady=(12, 13), sticky="w")
 
         self.ch_avatar_lbl = ctk.CTkLabel(left_box, text="")
         self.ch_avatar_lbl.pack(side="left", padx=(0, 10))
@@ -91,76 +102,48 @@ class ChannelVodPanel(ctk.CTkFrame):
         self.ch_name_lbl = ctk.CTkLabel(
             name_row,
             text=t("vod.title"),
+            height=24,
             anchor="w",
             font=ctk.CTkFont(family=FONT_FAMILY, size=16, weight="bold"),
         )
         self.ch_name_lbl.pack(side="left", padx=(0, 8))
 
-        self.plat_badge = ctk.CTkFrame(name_row, corner_radius=0, border_width=1)
+        self.plat_badge = ctk.CTkFrame(name_row, corner_radius=BADGE_RADIUS, border_width=1)
         self.plat_badge.pack(side="left")
         self.plat_badge_lbl = ctk.CTkLabel(
             self.plat_badge,
             text="VOD",
+            height=16,
             font=ctk.CTkFont(family=FONT_FAMILY, size=10, weight="bold"),
         )
-        self.plat_badge_lbl.pack(padx=7, pady=1)
+        self.plat_badge_lbl.pack(padx=9, pady=2)
 
         self.ch_sub_lbl = ctk.CTkLabel(
             title_col,
             text="",
+            height=20,
             anchor="w",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=11),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
         )
         self.ch_sub_lbl.pack(anchor="w")
 
-        right_box = ctk.CTkFrame(self.header, fg_color="transparent")
-        right_box.grid(row=0, column=2, padx=(12, 18), pady=10, sticky="e")
+        # Düğme gizliyken boş çerçeve varsayılan 200 px yüksekliğe açılmasın.
+        right_box = ctk.CTkFrame(self.header, width=1, height=1, fg_color="transparent")
+        right_box.grid(row=0, column=2, padx=(12, 18), pady=(12, 13), sticky="e")
 
         self.watch_live_btn = ctk.CTkButton(
             right_box,
             text=t("vod.watch_live"),
-            height=34,
+            height=36,
             width=142,
-            corner_radius=0,
+            corner_radius=BTN_RADIUS,
+            border_width=0,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
             command=self._handle_watch_live,
         )
         self.watch_live_btn.bind("<Button-2>", lambda _e: self._handle_middle_click_live(), add="+")
 
-        self.url_entry = ctk.CTkEntry(
-            right_box,
-            width=210,
-            height=34,
-            corner_radius=0,
-            placeholder_text=t("vod.url_placeholder"),
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
-        )
-        self.url_entry.pack(side="left", padx=(8, 6))
-        self.url_entry.bind("<Return>", lambda _e: self._submit_url())
-
-        self.url_open_btn = ctk.CTkButton(
-            right_box,
-            text=t("vod.open"),
-            width=52,
-            height=34,
-            corner_radius=0,
-            border_width=1,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
-            command=self._submit_url,
-        )
-        self.url_open_btn.pack(side="left", padx=(0, 8))
-
-        self.close_btn = ctk.CTkButton(
-            right_box,
-            text=t("vod.close"),
-            width=84,
-            height=34,
-            corner_radius=0,
-            border_width=1,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
-            command=self._on_close,
-        )
-        self.close_btn.pack(side="left")
+        apply_hover_border(self.watch_live_btn, self.theme_manager)
 
         self.hdr_border = ctk.CTkFrame(self.header, height=1, corner_radius=0)
         self.hdr_border.place(relx=0.0, rely=1.0, relwidth=1.0, anchor="sw")
@@ -192,10 +175,12 @@ class ChannelVodPanel(ctk.CTkFrame):
         if not self.winfo_exists():
             return
         self.watch_live_btn.configure(text=t("vod.watch_live"))
-        self.url_entry.configure(placeholder_text=t("vod.url_placeholder"))
-        self.url_open_btn.configure(text=t("vod.open"))
-        self.close_btn.configure(text=t("vod.close"))
-        if self._channel is not None and not self._loading:
+        if self._channel is None:
+            return
+        if self._loading:
+            self.show_loading(self._channel)
+        else:
+            self._update_header(self._channel, self._subtitle())
             self._render_vods()
 
     def _on_destroy(self, event: tk.Event) -> None:
@@ -225,13 +210,6 @@ class ChannelVodPanel(ctk.CTkFrame):
         if self._on_middle_click_vod is not None:
             self._on_middle_click_vod(vod)
 
-    def _submit_url(self) -> None:
-        raw = self.url_entry.get().strip()
-        if not raw:
-            return
-        self.url_entry.delete(0, "end")
-        self._on_open_url(raw)
-
     def _compute_grid_metrics(self) -> tuple[int, int, int]:
         try:
             scale = get_window_scaling_factor(self.app)
@@ -239,7 +217,7 @@ class ChannelVodPanel(ctk.CTkFrame):
         except Exception:
             avail = 960
         cols = max(1, min(5, avail // 265))
-        gap = 16
+        gap = 14
         thumb_w = max(200, (avail - gap * (cols - 1)) // cols)
         thumb_h = max(112, int(round(thumb_w * 9.0 / 16.0)))
         return cols, thumb_w, thumb_h
@@ -256,27 +234,36 @@ class ChannelVodPanel(ctk.CTkFrame):
         self._resize_after_id = None
         if not self.winfo_exists():
             return
-        try:
-            scale = get_window_scaling_factor(self.app)
-            hdr_w = int(round(self.header.winfo_width() / scale))
-            if hdr_w > 100:
-                target_entry_w = 126 if hdr_w < 740 else 210
-                if int(self.url_entry.cget("width")) != target_entry_w:
-                    self.url_entry.configure(width=target_entry_w)
-        except Exception:
-            pass
         if not self._vods or self._loading:
             return
         cols, _, _ = self._compute_grid_metrics()
-        if cols != self._cols:
+        if cols != self._cols or self._render_sig != self._current_sig():
             self._render_vods()
+
+    def _subtitle(self) -> str:
+        return t("vod.count", count=len(self._vods)) if self._vods else t("vod.empty")
+
+    def _current_sig(self) -> tuple[Any, ...]:
+        """Kartların yeniden kurulmasını gerektiren her şeyin özeti."""
+        p = self.theme_manager.current
+        cols, thumb_w, _ = self._compute_grid_metrics()
+        lang = getattr(getattr(self.app, "language_manager", None), "current_code", "")
+        return (
+            p.id,
+            lang,
+            cols,
+            thumb_w,
+            self._channel.key if self._channel is not None else "",
+            tuple((v.vod_id, v.title, round(float(v.resume_position or 0.0))) for v in self._vods),
+        )
 
     def show_loading(self, channel: ChannelInfo) -> None:
         self._channel = channel
         self._vods = []
         self._loading = True
         self._render_gen += 1
-        self._update_header(channel, "Geçmiş yayınlar yükleniyor...")
+        self._render_sig = None
+        self._update_header(channel, t("vod.loading"))
         self._clear_cards()
 
         p = self.theme_manager.current
@@ -285,7 +272,7 @@ class ChannelVodPanel(ctk.CTkFrame):
         self.grid_wrap.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             box,
-            text=f"@{channel.channel_slug} geçmiş yayınları yükleniyor...",
+            text=t("vod.loading"),
             text_color=p.text_secondary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold"),
         ).pack()
@@ -295,9 +282,15 @@ class ChannelVodPanel(ctk.CTkFrame):
         self._channel = channel
         self._vods = list(vods)
         self._loading = False
-        sub = f"{len(self._vods)} geçmiş yayın" if self._vods else "Geçmiş yayın bulunamadı"
-        self._update_header(channel, sub)
-        self._render_vods()
+        self._update_header(channel, self._subtitle())
+        # Sekmeye geri dönüldüğünde aynı liste yeniden kurulmaz; kaydırma konumu da korunur.
+        if self._render_sig is None or self._render_sig != self._current_sig():
+            self._render_vods()
+
+    def update_channel(self, channel: ChannelInfo) -> None:
+        """Kanalın canlılık durumu değiştiğinde yalnızca başlığı günceller."""
+        self._channel = channel
+        self._update_header(channel, t("vod.loading") if self._loading else self._subtitle())
 
     def _update_header(self, channel: ChannelInfo, subtitle: str) -> None:
         p = self.theme_manager.current
@@ -305,19 +298,15 @@ class ChannelVodPanel(ctk.CTkFrame):
         self.ch_name_lbl.configure(text=ellipsize(channel.display_name or channel.channel_slug, 24))
         self.ch_sub_lbl.configure(text=subtitle)
 
-        if plat == "kick":
-            self.plat_badge_lbl.configure(text="Kick VOD", text_color="#53FC18")
-            self.plat_badge.configure(fg_color="#0D1F08", border_color="#2D6A1E")
-        else:
-            self.plat_badge_lbl.configure(text="Twitch VOD", text_color="#D8B4FE")
-            self.plat_badge.configure(fg_color="#1D1233", border_color="#6D28D9")
+        self.plat_badge_lbl.configure(text="Kick VOD" if plat == "kick" else "Twitch VOD")
+        self._style_badge(p)
 
         if channel.is_live:
             self.watch_live_btn.pack(side="left")
         else:
             self.watch_live_btn.pack_forget()
 
-        ring = "#53FC18" if (plat == "kick" and channel.is_live) else None
+        ring = _platform_accent(plat, p) if channel.is_live else None
         av_img, is_final = self._media.get_avatar_sync_or_placeholder(
             channel.avatar_url,
             extract_initials(channel.display_name or channel.channel_slug),
@@ -328,18 +317,24 @@ class ChannelVodPanel(ctk.CTkFrame):
         )
         self.ch_avatar_lbl.configure(image=av_img)
         if not is_final and channel.avatar_url:
-            gen = self._render_gen
             url = channel.avatar_url
 
             def _on_av(pil_img: Any) -> None:
                 if pil_img is None:
                     return
-                self.app.call_ui(lambda: self._apply_header_avatar(gen, url, pil_img, ring))
+                self.app.call_ui(lambda: self._apply_header_avatar(url, pil_img, ring))
 
             self._media.fetch_pil_async(url, _on_av)
 
-    def _apply_header_avatar(self, gen: int, url: str, pil_img: Any, ring: str | None) -> None:
-        if gen != self._render_gen or not self.winfo_exists():
+    def _style_badge(self, palette: ThemePalette) -> None:
+        plat = self._channel.platform.lower() if self._channel is not None else ""
+        self.plat_badge.configure(fg_color=palette.surface_alt, border_color=palette.border)
+        self.plat_badge_lbl.configure(
+            text_color=_platform_accent(plat, palette) if plat else palette.text_secondary
+        )
+
+    def _apply_header_avatar(self, url: str, pil_img: Any, ring: str | None) -> None:
+        if self._channel is None or self._channel.avatar_url != url or not self.winfo_exists():
             return
         img = self._media.render_circular_avatar(
             pil_img,
@@ -419,6 +414,7 @@ class ChannelVodPanel(ctk.CTkFrame):
     def _render_vods(self) -> None:
         self._render_gen += 1
         gen = self._render_gen
+        self._render_sig = self._current_sig()
         self._clear_cards()
 
         p = self.theme_manager.current
@@ -428,7 +424,7 @@ class ChannelVodPanel(ctk.CTkFrame):
             self.grid_wrap.grid_columnconfigure(0, weight=1)
             ctk.CTkLabel(
                 empty,
-                text="Bu kanalda listelenebilecek geçmiş yayın (VOD) bulunamadı.\nYukarıdan doğrudan VOD bağlantısı açabilirsiniz.",
+                text=t("vod.empty"),
                 justify="center",
                 text_color=p.text_muted,
                 font=ctk.CTkFont(family=FONT_FAMILY, size=13),
@@ -440,19 +436,21 @@ class ChannelVodPanel(ctk.CTkFrame):
         self._cols = cols
         for c in range(cols):
             self.grid_wrap.grid_columnconfigure(c, weight=1, uniform="vod_col")
+        for c in range(cols, 5):
+            self.grid_wrap.grid_columnconfigure(c, weight=0, uniform="")
 
         for idx, vod in enumerate(self._vods):
             r, c = divmod(idx, cols)
-            pad_r = 0 if c == (cols - 1) else 14
+            pad_r = 0 if cols == 1 else 14
             if vod.platform == "kick":
                 card = self._build_kick_vod_card(vod, thumb_w, thumb_h, gen, p)
             else:
                 card = self._build_twitch_vod_card(vod, thumb_w, thumb_h, gen, p)
-            card.grid(row=r, column=c, sticky="nw", padx=(0, pad_r), pady=(0, 20))
+            card.grid(row=r, column=c, sticky="new", padx=(0, pad_r), pady=(0, 14))
             self._card_widgets.append(card)
 
     # ------------------------------------------------------------------
-    # Kick VOD Kartı (kick_vod ekran görüntüsü ile birebir)
+    # Kick VOD Kartı
     # ------------------------------------------------------------------
 
     def _build_kick_vod_card(
@@ -476,12 +474,13 @@ class ChannelVodPanel(ctk.CTkFrame):
 
         thumb_wrap = ctk.CTkFrame(
             card,
-            corner_radius=4,
+            corner_radius=_BOX_RADIUS,
             border_width=1,
-            fg_color="#000000",
+            fg_color=p.card,
             border_color=p.border,
         )
         thumb_wrap.pack(fill="x")
+        thumb_w, thumb_h = self._inner_thumb_size(thumb_w)
 
         cached_pil = self._media.get_cached_pil(vod.thumbnail_url or "") if vod.thumbnail_url else None
         thumb_img = self._media.render_vod_thumbnail(
@@ -494,9 +493,10 @@ class ChannelVodPanel(ctk.CTkFrame):
             age_text="",
             resume_ratio=resume_ratio,
             cache_tag=vod.thumbnail_url or "",
+            corner_radius=_THUMB_RADIUS,
         )
         thumb_lbl = ctk.CTkLabel(thumb_wrap, text="", image=thumb_img)
-        thumb_lbl.pack(padx=1, pady=1)
+        thumb_lbl.pack(padx=_BOX_PAD, pady=(_BOX_PAD, 0))
 
         if cached_pil is None and vod.thumbnail_url:
             url = vod.thumbnail_url
@@ -512,12 +512,13 @@ class ChannelVodPanel(ctk.CTkFrame):
 
             self._media.fetch_pil_async(url, _on_thumb)
 
-        meta_box = ctk.CTkFrame(card, fg_color="transparent")
-        meta_box.pack(fill="x", pady=(7, 0))
+        meta_box = ctk.CTkFrame(thumb_wrap, fg_color="transparent")
+        meta_box.pack(fill="x", padx=12, pady=(7, 10))
 
         title_lbl = ctk.CTkLabel(
             meta_box,
-            text=ellipsize(vod.title or vod.vod_id, 44),
+            text=ellipsize(vod.title or vod.vod_id, 36),
+            height=22,
             anchor="w",
             justify="left",
             text_color=p.text_primary,
@@ -531,25 +532,26 @@ class ChannelVodPanel(ctk.CTkFrame):
 
         sub_lbl = ctk.CTkLabel(
             meta_box,
-            text=ellipsize(sub_txt, 48),
+            text=ellipsize(sub_txt, 42),
+            height=20,
             anchor="w",
             justify="left",
             text_color=p.text_secondary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
         )
-        sub_lbl.pack(fill="x", pady=(2, 0))
+        sub_lbl.pack(fill="x")
 
         bind_clickable_tree(
             card,
             on_click=lambda v=vod: self._on_select_vod(v),
             on_middle_click=lambda v=vod: self._handle_middle_click_vod(v),
-            on_enter=lambda tw=thumb_wrap: self._set_hovered_thumb(tw, "#53FC18"),
+            on_enter=lambda tw=thumb_wrap: self._set_hovered_thumb(tw, _platform_accent("kick", p)),
             on_leave=lambda tw=thumb_wrap: self._clear_hovered_thumb(tw),
         )
         return card
 
     # ------------------------------------------------------------------
-    # Twitch VOD Kartı (twitch_vod ekran görüntüsü ile birebir)
+    # Twitch VOD Kartı
     # ------------------------------------------------------------------
 
     def _build_twitch_vod_card(
@@ -563,7 +565,7 @@ class ChannelVodPanel(ctk.CTkFrame):
         card = ctk.CTkFrame(self.grid_wrap, fg_color="transparent", corner_radius=0, width=thumb_w)
 
         dur_txt = format_vod_duration(vod.duration_seconds, pad_hours=False)
-        views_txt = f"{format_compact_viewers(vod.viewer_count)} görüntüleme"
+        views_txt = t("vod.views", count=format_compact_viewers(vod.viewer_count))
         age_txt = format_relative_time_tr(vod.published_at, style="twitch")
         resume_ratio = (
             min(1.0, vod.resume_position / vod.duration_seconds)
@@ -573,12 +575,13 @@ class ChannelVodPanel(ctk.CTkFrame):
 
         thumb_wrap = ctk.CTkFrame(
             card,
-            corner_radius=4,
+            corner_radius=_BOX_RADIUS,
             border_width=1,
-            fg_color="#000000",
+            fg_color=p.card,
             border_color=p.border,
         )
         thumb_wrap.pack(fill="x")
+        thumb_w, thumb_h = self._inner_thumb_size(thumb_w)
 
         cached_pil = self._media.get_cached_pil(vod.thumbnail_url or "") if vod.thumbnail_url else None
         thumb_img = self._media.render_vod_thumbnail(
@@ -591,9 +594,10 @@ class ChannelVodPanel(ctk.CTkFrame):
             age_text=age_txt,
             resume_ratio=resume_ratio,
             cache_tag=vod.thumbnail_url or "",
+            corner_radius=_THUMB_RADIUS,
         )
         thumb_lbl = ctk.CTkLabel(thumb_wrap, text="", image=thumb_img)
-        thumb_lbl.pack(padx=1, pady=1)
+        thumb_lbl.pack(padx=_BOX_PAD, pady=(_BOX_PAD, 0))
 
         if cached_pil is None and vod.thumbnail_url:
             url = vod.thumbnail_url
@@ -610,8 +614,8 @@ class ChannelVodPanel(ctk.CTkFrame):
             self._media.fetch_pil_async(url, _on_thumb)
 
         # Alt 2 sütunlu meta: Sol box-art (38x50), Sağ başlık + kanal + kategori
-        meta_row = ctk.CTkFrame(card, fg_color="transparent")
-        meta_row.pack(fill="x", pady=(8, 0))
+        meta_row = ctk.CTkFrame(thumb_wrap, fg_color="transparent")
+        meta_row.pack(fill="x", padx=10, pady=(8, 10))
         meta_row.grid_columnconfigure(1, weight=1)
 
         box_url = str(vod.extra.get("box_art_url") or "").strip()
@@ -633,7 +637,8 @@ class ChannelVodPanel(ctk.CTkFrame):
 
         title_lbl = ctk.CTkLabel(
             text_col,
-            text=ellipsize(vod.title or vod.vod_id, 34),
+            text=ellipsize(vod.title or vod.vod_id, 28),
+            height=20,
             anchor="w",
             justify="left",
             text_color=p.text_primary,
@@ -642,7 +647,7 @@ class ChannelVodPanel(ctk.CTkFrame):
         title_lbl.pack(fill="x")
 
         ch_line = ctk.CTkFrame(text_col, fg_color="transparent")
-        ch_line.pack(fill="x", pady=(1, 0))
+        ch_line.pack(fill="x")
 
         disp_name = str(
             vod.extra.get("display_name")
@@ -652,6 +657,7 @@ class ChannelVodPanel(ctk.CTkFrame):
         ctk.CTkLabel(
             ch_line,
             text=ellipsize(disp_name, 24),
+            height=18,
             anchor="w",
             text_color=p.text_secondary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12),
@@ -661,6 +667,7 @@ class ChannelVodPanel(ctk.CTkFrame):
             ctk.CTkLabel(
                 ch_line,
                 text="",
+                height=18,
                 image=get_twitch_verified_icon(size=13),
             ).pack(side="left")
 
@@ -669,7 +676,8 @@ class ChannelVodPanel(ctk.CTkFrame):
 
         ctk.CTkLabel(
             text_col,
-            text=ellipsize(cat_txt, 34),
+            text=ellipsize(cat_txt, 30),
+            height=18,
             anchor="w",
             justify="left",
             text_color=p.text_muted,
@@ -680,10 +688,16 @@ class ChannelVodPanel(ctk.CTkFrame):
             card,
             on_click=lambda v=vod: self._on_select_vod(v),
             on_middle_click=lambda v=vod: self._handle_middle_click_vod(v),
-            on_enter=lambda tw=thumb_wrap: self._set_hovered_thumb(tw, "#9146FF"),
+            on_enter=lambda tw=thumb_wrap: self._set_hovered_thumb(tw, _platform_accent("twitch", p)),
             on_leave=lambda tw=thumb_wrap: self._clear_hovered_thumb(tw),
         )
         return card
+
+    @staticmethod
+    def _inner_thumb_size(box_w: int) -> tuple[int, int]:
+        """Kart iç boşluğu düşüldükten sonra kalan 16:9 görsel boyutu."""
+        w = max(180, box_w - _BOX_PAD * 2 - 2)
+        return w, int(round(w * 9.0 / 16.0))
 
     def _apply_thumb(
         self,
@@ -711,6 +725,7 @@ class ChannelVodPanel(ctk.CTkFrame):
             age_text=age_txt,
             resume_ratio=resume_ratio,
             cache_tag=url,
+            corner_radius=_THUMB_RADIUS,
         )
         lbl.configure(image=img)
 
@@ -726,29 +741,31 @@ class ChannelVodPanel(ctk.CTkFrame):
         self.ch_name_lbl.configure(text_color=palette.text_primary)
         self.ch_sub_lbl.configure(text_color=palette.text_secondary)
 
+        self._style_badge(palette)
         self.watch_live_btn.configure(
-            fg_color="#53FC18" if (self._channel and self._channel.platform == "kick") else "#9146FF",
-            hover_color="#42D611" if (self._channel and self._channel.platform == "kick") else "#772CE8",
-            text_color="#051B02" if (self._channel and self._channel.platform == "kick") else "#FFFFFF",
+            fg_color=palette.accent,
+            hover_color=palette.accent_hover,
+            text_color=palette.accent_fg,
         )
-        self.url_entry.configure(
-            fg_color=palette.input_bg,
-            border_color=palette.border,
-            text_color=palette.text_primary,
-            placeholder_text_color=palette.text_muted,
-        )
-        for btn in (self.url_open_btn, self.close_btn):
-            btn.configure(
-                fg_color=palette.card,
-                hover_color=palette.card_hover,
-                border_color=palette.border,
-                text_color=palette.text_primary,
-            )
 
         self.scroll.configure(
             fg_color=palette.bg,
             scrollbar_button_color=palette.border,
             scrollbar_button_hover_color=palette.text_muted,
         )
-        if self._channel is not None and not self._loading:
+        if self._channel is None or self._loading:
+            return
+        if self.winfo_viewable() or not self.winfo_ismapped():
+            self._update_header(self._channel, self._subtitle())
+            self._render_vods()
+            return
+        # Panel şu an başka bir ekranın arkasında: kartları geçiş animasyonunu bekletmeden sonra kur.
+        if self._resize_after_id:
+            self.after_cancel(self._resize_after_id)
+        self._resize_after_id = self.after(450, self._rerender_after_theme)
+
+    def _rerender_after_theme(self) -> None:
+        self._resize_after_id = None
+        if self.winfo_exists() and self._channel is not None and not self._loading:
+            self._update_header(self._channel, self._subtitle())
             self._render_vods()

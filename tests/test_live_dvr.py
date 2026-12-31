@@ -352,6 +352,19 @@ def test_zenlive_player_init_dvr_play_throttle_and_seek_clamping() -> None:
         assert player.get_state().paused is False
         assert spy_rtl.call_count == 0
 
+    # Kayıt henüz açılırken istenen sarma kaybolmamalı, dosya açılınca uygulanmalı
+    raw_mpv.seeks.clear()
+    player.seek_absolute(900.0)
+    assert raw_mpv.seeks == []
+    assert player.get_state().position == pytest.approx(900.0)
+    raw_mpv.event_handlers["file-loaded"](None)
+    assert raw_mpv.seeks[-1][0] == pytest.approx(900.0)
+
+    # Sarma bitmeden gelen eski konum çubuğu geri sıçratmamalı
+    raw_mpv.prop_handlers["time-pos"]("time-pos", 246.0)
+    assert player.get_state().position == pytest.approx(900.0)
+    raw_mpv.event_handlers["playback-restart"](None)
+
     # DVR modunda seek_relative RAM seekable_range içine sıkıştırmamalı
     with player._state_lock:
         player.state.position = 250.0
@@ -577,6 +590,11 @@ class _DvrHarness(_TabsMixin, _LiveDvrMixin):
         self._reconnect_after_id = None
         self._reconnect_attempts = 0
         self.player: _MockDvrPlayer | None = None
+        self.timers: list[tuple[int, object]] = []
+
+    def after(self, delay_ms: int, callback: object = None, *_args: object) -> str:
+        self.timers.append((delay_ms, callback))
+        return f"after#{len(self.timers)}"
 
     def winfo_exists(self) -> bool:
         return True
@@ -935,3 +953,59 @@ def test_keep_bg_streams_playing_mutes_background_and_avoids_pause() -> None:
     assert calls[0] == (True, True)
     assert spy_p1.muted is True
     assert spy_p2.muted is False
+
+
+def test_return_to_live_reuses_running_stream_and_expires_after_a_while() -> None:
+    h, tab, player, stopped = _make_dvr_harness(dvr_ok=True)
+    active = {"on": True}
+    h.provider.is_stream_proxy_active = lambda _slug: active["on"]
+    resolved: list[str] = []
+    original = h.provider.get_stream_url
+    h.provider.get_stream_url = lambda slug, quality="best": (resolved.append(slug), original(slug, quality))[1]
+    tab.resolved_url = "http://127.0.0.1:49002/"
+
+    # Kayda geçince canlı yayın kapanmaz; CANLI'ya basınca yeniden çözümlenmeden devam eder
+    h._seek_live_timeline_absolute(1200.0)
+    assert tab.dvr_mode is True
+    assert stopped["live"] == []
+    h._exit_live_dvr_to_live(tab)
+    assert tab.dvr_mode is False
+    assert resolved == []
+    assert player.play_calls[-1]["url"] == "http://127.0.0.1:49002/"
+    stale_expiry = h.timers[-1][1]
+
+    # Proxy bu arada kapandıysa yayın baştan çözümlenir
+    h._seek_live_timeline_absolute(1200.0)
+    active["on"] = False
+    h._exit_live_dvr_to_live(tab)
+    assert resolved == ["xqc"]
+
+    # Eski zamanlayıcı yeni oturumu etkilemez, süresi dolan yayın kapatılır
+    tab.resolved_url = "http://127.0.0.1:49002/"
+    stopped["live"].clear()
+    h._seek_live_timeline_absolute(1200.0)
+    assert callable(stale_expiry)
+    stale_expiry()
+    assert stopped["live"] == []
+    h.timers[-1][1]()  # type: ignore[operator]
+    assert stopped["live"] == ["xqc"]
+
+
+def test_live_dvr_prefetch_is_shared_with_the_first_drag() -> None:
+    h, tab, player, _stopped = _make_dvr_harness(dvr_ok=True)
+    calls: list[str] = []
+    original = h.provider.resolve_live_dvr_url
+    h.provider.resolve_live_dvr_url = lambda info, quality="best": (calls.append(quality), original(info, quality))[1]
+    jobs: list = []
+    h.app.run_bg = lambda fn, name="": jobs.append(fn)
+
+    # Fare çubuğun üzerine gelince adres çözülmeye başlar; sürükleme aynı işi bekler
+    h._prefetch_live_dvr()
+    h._prefetch_live_dvr()
+    assert len(jobs) == 1
+    h._seek_live_timeline_absolute(1200.0)
+    assert len(jobs) == 1
+    jobs.pop()()
+    assert len(calls) == 1
+    assert tab.dvr_mode is True
+    assert player.play_calls[-1]["start_pos"] == pytest.approx(1200.0, abs=0.5)

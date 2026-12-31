@@ -24,7 +24,7 @@ from assets.logo_assets import (
 )
 from core.config import BOOST_STEPS, get_upscale_options_for_monitor, resolve_upscale_profile
 from core.display import get_widget_scaling_factor
-from core.i18n import t, translate_upscale_tier
+from core.i18n import t, translate_upscale_profile_name, translate_upscale_tier
 from core.player import ZenLivePlayer
 from themes.theme_manager import ThemePalette
 from ui.player.settings_popover import _PlayerSettingsPopover
@@ -584,6 +584,7 @@ class _ControlsBarMixin:
         seek_slider.grid(row=0, column=0, sticky="ew")
         seek_slider.bind("<ButtonPress-1>", self._on_seek_press, add="+")
         seek_slider.bind("<ButtonRelease-1>", self._on_seek_release, add="+")
+        seek_slider.bind("<Enter>", self._on_seek_hover, add="+")
 
         btn_row = ctk.CTkFrame(deck, fg_color="transparent")
         btn_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 8))
@@ -686,7 +687,7 @@ class _ControlsBarMixin:
 
         clip_btn = ctk.CTkButton(
             right_cluster,
-            text="Klip",
+            text=t("controls.clip_label"),
             width=74,
             height=34,
             corner_radius=10,
@@ -1083,6 +1084,11 @@ class _ControlsBarMixin:
         elif self.player is not None:
             self.player.seek_relative(seconds)
 
+    def _on_seek_hover(self, _event: tk.Event) -> None:
+        """Fare çubuğa gelince canlı kaydı hazırlar; ilk sarma çözümleme beklemeden başlar."""
+        if not self._is_vod_playing and hasattr(self, "_prefetch_live_dvr"):
+            self._prefetch_live_dvr()
+
     def _on_seek_press(self, _event: tk.Event) -> None:
         self._scrubbing = True
 
@@ -1227,7 +1233,7 @@ class _ControlsBarMixin:
         extra = prefs.extra if isinstance(prefs.extra, dict) else {}
         mon_res = str(extra.get("monitor_resolution") or "1080p")
         mon_pan = str(extra.get("monitor_panel") or "ips_va")
-        raw_up = str(extra.get("upscale_profile") or ("fsrcnnx8" if prefs.shader_enabled else "off"))
+        raw_up = str(extra.get("upscale_profile") or "")
         active_up = resolve_upscale_profile(
             raw_up,
             shader_enabled=bool(prefs.shader_enabled),
@@ -1236,7 +1242,11 @@ class _ControlsBarMixin:
         )
         up_list = get_upscale_options_for_monitor(mon_res, mon_pan)
         upscale_items = [
-            (f"{opt.short_label} ({translate_upscale_tier(opt.gpu_tier)})", opt.id, opt.id == active_up.id)
+            (
+                f"{translate_upscale_profile_name(opt.id, opt.name)} ({translate_upscale_tier(opt.gpu_tier)})",
+                opt.id,
+                opt.id == active_up.id,
+            )
             for opt in up_list
         ]
 
@@ -1250,7 +1260,7 @@ class _ControlsBarMixin:
             prefs.extra["upscale_profile"] = chosen.id
             prefs.shader_enabled = chosen.id != "off"
             self.app.save_user_preferences(prefs, sync_player=True)
-            self.app.toast.show(f"Görüntü Profili: {chosen.short_label}", kind="info", duration_ms=2000)
+            self.app.toast.show(f"Görüntü Profili: {translate_upscale_profile_name(chosen.id, chosen.name)}", kind="info", duration_ms=2000)
 
         chat_input_on = bool(extra.get("chat_input_enabled", True))
 
@@ -1284,7 +1294,7 @@ class _ControlsBarMixin:
             on_toggle_chat_delay_auto=_set_chat_delay_auto,
             on_adjust_chat_delay=_set_chat_delay,
             available_qualities=active_tab.available_qualities if active_tab else None,
-            current_upscale_label=active_up.short_label,
+            current_upscale_label=translate_upscale_profile_name(active_up.id, active_up.name),
             upscale_options=upscale_items,
             on_select_upscale=_set_upscale_profile,
             chat_input_enabled=chat_input_on,

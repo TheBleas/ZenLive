@@ -15,6 +15,30 @@ __all__ = ["_Win32FullscreenState", "_FullscreenMixin"]
 
 _log = logging.getLogger(__name__)
 
+if sys.platform == "win32":
+    from ctypes import wintypes as _wintypes
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", _wintypes.DWORD),
+            ("rcMonitor", _wintypes.RECT),
+            ("rcWork", _wintypes.RECT),
+            ("dwFlags", _wintypes.DWORD),
+        ]
+
+    class _WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [
+            ("length", _wintypes.UINT),
+            ("flags", _wintypes.UINT),
+            ("showCmd", _wintypes.UINT),
+            ("ptMinPosition", _wintypes.POINT),
+            ("ptMaxPosition", _wintypes.POINT),
+            ("rcNormalPosition", _wintypes.RECT),
+        ]
+else:
+    _MONITORINFO = None  # type: ignore[assignment,misc]
+    _WINDOWPLACEMENT = None  # type: ignore[assignment,misc]
+
 
 class _Win32FullscreenState:
     """Pencereyi bulunduğu monitörde kenarlıksız tam ekrana geçirir ve eski konumuna döndürür."""
@@ -48,6 +72,9 @@ class _Win32FullscreenState:
         self._saved_rect: tuple[int, int, int, int] = (100, 100, 1320, 800)
         self._saved_placement: Any = None
         self._was_zoomed: bool = False
+        self._used_tk_fallback: bool = False
+        self._tk_fallback_was_zoomed: bool = False
+        self._window_kept: bool = False
         self._win32_ready = False
         self._dwm_set_attr: Any = None
         if sys.platform == "win32":
@@ -57,28 +84,14 @@ class _Win32FullscreenState:
         try:
             from ctypes import wintypes
 
-            class MONITORINFO(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", wintypes.DWORD),
-                    ("rcMonitor", wintypes.RECT),
-                    ("rcWork", wintypes.RECT),
-                    ("dwFlags", wintypes.DWORD),
-                ]
+            if _MONITORINFO is None or _WINDOWPLACEMENT is None:
+                self._win32_ready = False
+                return
 
-            class WINDOWPLACEMENT(ctypes.Structure):
-                _fields_ = [
-                    ("length", wintypes.UINT),
-                    ("flags", wintypes.UINT),
-                    ("showCmd", wintypes.UINT),
-                    ("ptMinPosition", wintypes.POINT),
-                    ("ptMaxPosition", wintypes.POINT),
-                    ("rcNormalPosition", wintypes.RECT),
-                ]
-
-            self._MONITORINFO = MONITORINFO
-            self._WINDOWPLACEMENT = WINDOWPLACEMENT
+            self._MONITORINFO = _MONITORINFO
+            self._WINDOWPLACEMENT = _WINDOWPLACEMENT
             self._RECT = wintypes.RECT
-            u32 = ctypes.windll.user32
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
 
             self._GetParent = u32.GetParent
             self._GetParent.argtypes = [wintypes.HWND]
@@ -101,11 +114,11 @@ class _Win32FullscreenState:
             self._GetWindowRect.restype = wintypes.BOOL
 
             self._GetWindowPlacement = u32.GetWindowPlacement
-            self._GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+            self._GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
             self._GetWindowPlacement.restype = wintypes.BOOL
 
             self._SetWindowPlacement = u32.SetWindowPlacement
-            self._SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+            self._SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
             self._SetWindowPlacement.restype = wintypes.BOOL
 
             self._MonitorFromWindow = u32.MonitorFromWindow
@@ -113,7 +126,7 @@ class _Win32FullscreenState:
             self._MonitorFromWindow.restype = wintypes.HMONITOR
 
             self._GetMonitorInfoW = u32.GetMonitorInfoW
-            self._GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+            self._GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
             self._GetMonitorInfoW.restype = wintypes.BOOL
 
             self._GetWindowLongPtr = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
@@ -137,7 +150,7 @@ class _Win32FullscreenState:
             self._SetWindowPos.restype = wintypes.BOOL
 
             try:
-                dwm = ctypes.windll.dwmapi
+                dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
                 self._dwm_set_attr = dwm.DwmSetWindowAttribute
                 self._dwm_set_attr.argtypes = [
                     wintypes.HWND,
@@ -178,60 +191,117 @@ class _Win32FullscreenState:
         parent = int(self._GetParent(raw) or 0)
         return parent or raw
 
-    def enter(self, window: tk.Tk | ctk.CTk) -> None:
+    def _apply_win32_monitor_fullscreen(self, hwnd: int, base_style: int, base_exstyle: int) -> bool:
+        hmon = self._MonitorFromWindow(hwnd, self.MONITOR_DEFAULTTONEAREST)
+        if not hmon:
+            return False
+        mi = self._MONITORINFO()
+        mi.cbSize = ctypes.sizeof(self._MONITORINFO)
+        if not self._GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return False
+
+        mr = mi.rcMonitor
+        new_style = (base_style & ~self.WS_CHROME_MASK) | self.WS_POPUP | self.WS_VISIBLE
+        new_exstyle = base_exstyle & ~self.WS_EX_CHROME_MASK
+        pos_flags = self.SWP_FRAMECHANGED | self.SWP_SHOWWINDOW | self.SWP_NOOWNERZORDER
+
+        self._SetWindowLongPtr(hwnd, self.GWL_STYLE, new_style)
+        self._SetWindowLongPtr(hwnd, self.GWL_EXSTYLE, new_exstyle)
+        self._set_corner_preference(hwnd, self.DWMWCP_DONOTROUND)
+        self._SetWindowPos(
+            hwnd,
+            self.HWND_TOP,
+            mr.left,
+            mr.top,
+            mr.right - mr.left,
+            mr.bottom - mr.top,
+            pos_flags,
+        )
+        if self._IsZoomed(hwnd):
+            self._ShowWindow(hwnd, self.SW_RESTORE)
+            self._SetWindowLongPtr(hwnd, self.GWL_STYLE, new_style)
+            self._SetWindowLongPtr(hwnd, self.GWL_EXSTYLE, new_exstyle)
+            self._set_corner_preference(hwnd, self.DWMWCP_DONOTROUND)
+            self._SetWindowPos(
+                hwnd,
+                self.HWND_TOP,
+                mr.left,
+                mr.top,
+                mr.right - mr.left,
+                mr.bottom - mr.top,
+                pos_flags,
+            )
+        return True
+
+    def enter(self, window: tk.Tk | ctk.CTk, *, keep_window: bool = False) -> None:
+        """Tam ekrana geçer. Pencere zaten ekranı kaplıyorsa ``keep_window`` ile yalnızca durum değişir."""
         if self.active:
             return
+        self._window_kept = keep_window
+        if keep_window:
+            self.active = True
+            return
+        self._used_tk_fallback = False
+        self._tk_fallback_was_zoomed = False
         if self._win32_ready:
             try:
                 hwnd = self._top_hwnd(window)
-                self._was_zoomed = bool(self._IsZoomed(hwnd))
+                was_zoomed = bool(self._IsZoomed(hwnd))
                 wp = self._WINDOWPLACEMENT()
                 wp.length = ctypes.sizeof(self._WINDOWPLACEMENT)
-                if self._GetWindowPlacement(hwnd, ctypes.byref(wp)):
-                    self._saved_placement = wp
-                else:
-                    self._saved_placement = None
+                saved_placement = wp if self._GetWindowPlacement(hwnd, ctypes.byref(wp)) else None
                 rect = self._RECT()
                 self._GetWindowRect(hwnd, ctypes.byref(rect))
-                self._saved_rect = (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
-                self._saved_style = int(self._GetWindowLongPtr(hwnd, self.GWL_STYLE))
-                self._saved_exstyle = int(self._GetWindowLongPtr(hwnd, self.GWL_EXSTYLE))
+                saved_rect = (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+                saved_style = int(self._GetWindowLongPtr(hwnd, self.GWL_STYLE))
+                saved_exstyle = int(self._GetWindowLongPtr(hwnd, self.GWL_EXSTYLE))
 
-                hmon = self._MonitorFromWindow(hwnd, self.MONITOR_DEFAULTTONEAREST)
-                mi = self._MONITORINFO()
-                mi.cbSize = ctypes.sizeof(self._MONITORINFO)
-                if self._GetMonitorInfoW(hmon, ctypes.byref(mi)):
-                    mr = mi.rcMonitor
-                    new_style = (self._saved_style & ~self.WS_CHROME_MASK) | self.WS_POPUP | self.WS_VISIBLE
-                    new_exstyle = self._saved_exstyle & ~self.WS_EX_CHROME_MASK
-                    self._SetWindowLongPtr(hwnd, self.GWL_STYLE, new_style)
-                    self._SetWindowLongPtr(hwnd, self.GWL_EXSTYLE, new_exstyle)
-                    self._set_corner_preference(hwnd, self.DWMWCP_DONOTROUND)
-                    self._SetWindowPos(
-                        hwnd,
-                        self.HWND_TOP,
-                        mr.left,
-                        mr.top,
-                        mr.right - mr.left,
-                        mr.bottom - mr.top,
-                        self.SWP_FRAMECHANGED | self.SWP_SHOWWINDOW,
-                    )
+                if self._apply_win32_monitor_fullscreen(hwnd, saved_style, saved_exstyle):
+                    self._was_zoomed = was_zoomed
+                    self._saved_placement = saved_placement
+                    self._saved_rect = saved_rect
+                    self._saved_style = saved_style
+                    self._saved_exstyle = saved_exstyle
                     self.active = True
                     return
             except Exception as exc:
-                _log.debug("Win32 tam ekrana giriş hatası: %s", exc)
+                _log.warning("Win32 tam ekrana giriş hatası: %s", exc)
+                self._saved_style = 0
+                self._saved_placement = None
 
         try:
+            try:
+                if str(window.state()).lower() == "zoomed":
+                    self._tk_fallback_was_zoomed = True
+                    window.state("normal")
+                    window.update_idletasks()
+            except Exception:
+                pass
             window.attributes("-fullscreen", True)
+            self._used_tk_fallback = True
             self.active = True
         except Exception as exc:
             _log.debug("Tk tam ekrana giriş hatası: %s", exc)
+
+    def reapply_bounds(self, window: tk.Tk | ctk.CTk) -> None:
+        if not self.active or self._window_kept or self._used_tk_fallback or not self._win32_ready:
+            return
+        try:
+            hwnd = self._top_hwnd(window)
+            base_style = self._saved_style or int(self._GetWindowLongPtr(hwnd, self.GWL_STYLE))
+            base_exstyle = self._saved_exstyle or int(self._GetWindowLongPtr(hwnd, self.GWL_EXSTYLE))
+            self._apply_win32_monitor_fullscreen(hwnd, base_style, base_exstyle)
+        except Exception as exc:
+            _log.debug("Win32 tam ekran sınırları yeniden uygulanamadı: %s", exc)
 
     def leave(self, window: tk.Tk | ctk.CTk) -> None:
         if not self.active:
             return
         self.active = False
-        if self._win32_ready and self._saved_style:
+        if self._window_kept:
+            self._window_kept = False
+            return
+        if not self._used_tk_fallback and self._win32_ready and self._saved_style:
             try:
                 hwnd = self._top_hwnd(window)
                 # WS_MAXIMIZE bayrağı varsa SetWindowPlacement/ShowWindow ile temiz geçiş yap
@@ -268,6 +338,8 @@ class _Win32FullscreenState:
                     )
                     if self._was_zoomed:
                         self._ShowWindow(hwnd, self.SW_MAXIMIZE)
+                self._saved_style = 0
+                self._saved_placement = None
                 if hasattr(window, "theme_manager"):
                     window.theme_manager.apply_win11_titlebar(window)
                 return
@@ -276,8 +348,13 @@ class _Win32FullscreenState:
 
         try:
             window.attributes("-fullscreen", False)
+            if self._tk_fallback_was_zoomed:
+                window.state("zoomed")
         except Exception as exc:
             _log.debug("Tk tam ekrandan çıkış hatası: %s", exc)
+        finally:
+            self._used_tk_fallback = False
+            self._tk_fallback_was_zoomed = False
 
 
 class _FullscreenMixin:
@@ -323,15 +400,13 @@ class _FullscreenMixin:
             self.enter_fullscreen()
 
     def enter_fullscreen(self) -> None:
-        if self._fs_helper.active or getattr(self, "_fs_transitioning", False):
+        if self._fs_helper.active or getattr(self, "_fs_transitioning", False) or self._vod_panel_open:
             return
         self._fs_transitioning = True
         try:
-            if self._vod_panel_open:
-                self.close_vod_panel()
             self._fs_chat_open = False
             self.app.set_chrome_visible(topbar_visible=False)
-            self._fs_helper.enter(self.app)
+            self._fs_helper.enter(self.app, keep_window=bool(getattr(self.app, "is_app_fullscreen", False)))
             self._fs_controls_visible = True
             try:
                 self._last_pointer_xy = self.winfo_pointerxy()
@@ -371,12 +446,12 @@ class _FullscreenMixin:
     def handle_escape(self) -> None:
         if getattr(self, "_add_drawer_open", False):
             self._close_add_drawer()
-        elif self._vod_panel_open:
-            self.close_vod_panel()
         elif self._fs_helper.active:
             self.exit_fullscreen()
         elif self._theater_mode:
             self.toggle_theater_mode()
+        elif getattr(self.app, "is_app_fullscreen", False):
+            self.app.toggle_app_fullscreen()
 
     def _stop_pointer_watch(self) -> None:
         if self._fs_poll_after_id:

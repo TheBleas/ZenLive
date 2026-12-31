@@ -21,26 +21,30 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
 
 ## Screenshots
 
-| Player, Polls & Chat Composer | Platform Home (OLED Black) |
+The channels and chat messages shown are sample data.
+
+![Player with sidebar, stream tabs, poll, pinned message and chat](docs/screenshots/player_chat.png)
+
+| VOD List in Its Own Tab | Mini Player on the Home Screen |
 | :---: | :---: |
-| ![ZenLive Player and Chat](docs/screenshots/player_chat.png) | ![ZenLive Home](docs/screenshots/home_oled.png) |
-
-<details>
-<summary>Settings & Live Theme Selector (Zen Dark)</summary>
-
-![ZenLive Themes Settings](docs/screenshots/settings_themes.png)
-
-</details>
+| ![VOD list with chat](docs/screenshots/vod_tab.png) | ![Mini player over the home screen](docs/screenshots/mini_player.png) |
+| **Image and AI Upscaling Profiles** | **Themes** |
+| ![Upscaling profiles in settings](docs/screenshots/upscaling_profiles.png) | ![Theme settings](docs/screenshots/settings_themes.png) |
+| **How to Connect Guide** | **Home (OLED Black)** |
+| ![Kick and Twitch connection guide](docs/screenshots/connect_guide.png) | ![Home screen](docs/screenshots/home_oled.png) |
 
 ## Features
 
-- **Video Engine and GPU Shaders:** Powered by `python-mpv` (`vo=gpu-next`, `hwdec=auto-safe`) with selectable scalers (`ewa_lanczossharp`, `ewa_lanczos`, `spline36`, `bilinear`), optional upscaling profiles (`FSRCNNX`, `ArtCNN`, `CAS`), playback speed control, and volume boost up to 200%.
-- **Full OLED and QD-OLED Support:** Ships with a true `#000000` **OLED Black** theme across all panels and the Windows 11 title bar, plus a dedicated **OLED / QD-OLED** panel mode in **Settings > General** that tunes `libmpv` with 3-iteration near-black debanding, lower film grain (`16`), `error-diffusion` dithering for dark gradients, and gentler CAS sharpening to prevent halos alongside OLED-tuned AI upscaling recommendations. In **Fullscreen** (`F` / `F11`) and **Theater Mode** (`T`), the chat panel can be hidden and player controls auto-hide so virtually no static UI elements remain on screen during long viewing sessions.
-- **Stream and Instant VOD Seeking:** Live playback, VOD browsing with automatic resume positions, fast forward/backward VOD seeking without buffering waits (backed by a 6-segment parallel prefetch proxy), live DVR seek support, 30-second clip saving (`.mp4`), and window screenshots (`.png`). Because live HLS feeds are buffered through `Streamlink` and `libmpv`, live streams can have up to ~10 seconds of delay; you can use automatic or manual chat delay (`0`–`60s`) in the player's gear menu to keep chat aligned with the video.
-- **Instant Multi-Tab Stream Switching:** Enabling **Keep background tabs playing** in **Settings > General** keeps open stream tabs active in the background so you can switch between streams immediately without loading waits. Background tabs are muted automatically so only the active stream outputs audio.
-- **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll. The chat panel can be closed or hidden completely (`C` shortcut, player toolbar, or in-player gear menu).
+- **Video Engine and GPU Shaders:** Powered by `python-mpv` (`vo=gpu-next`, `hwdec=auto-safe`) with selectable scalers (`ewa_lanczossharp`, `ewa_lanczos`, `spline36`, `bilinear`), playback speed control, and volume boost up to 200%.
+- **Image and AI Upscaling Profiles:** Profiles follow the selected monitor resolution and panel type. 1080p offers `Clean Image`, `Sharp`, and `Extra Sharp` (`CfL`, `CAS`). 1440p and 4K replace `Extra Sharp` with `AI` and `AI Sharp` (`FSRCNNX`) and `AI Ultra` (`ArtCNN`), which also cleans up compression blocks. AI profiles run when the video is shown at about its own size or larger.
+- **Full OLED and QD-OLED Support:** Ships with a true `#000000` **OLED Black** theme across all panels and the Windows 11 title bar, plus a dedicated **OLED / QD-OLED** panel mode in **Settings > General** that tunes `libmpv` with 3-iteration near-black debanding, lower film grain (`16`), `error-diffusion` dithering for dark gradients, and gentler CAS sharpening to prevent halos. In stream **Fullscreen** (`F`) and **Theater Mode** (`T`), the chat panel can be hidden and player controls auto-hide so virtually no static UI elements remain on screen during long viewing sessions.
+- **Stream and Instant VOD Seeking:** Live playback, VOD browsing with automatic resume positions, fast forward/backward VOD seeking without buffering waits (backed by a 6-segment parallel prefetch proxy), seeking back on live streams that have a recording, a `LIVE` button that returns to the running stream, 30-second clip saving (`.mp4`), and window screenshots (`.png`). Because live HLS feeds are buffered through `Streamlink` and `libmpv`, live streams can have up to ~10 seconds of delay; you can use automatic or manual chat delay (`0`–`60s`) in the player's gear menu to keep chat aligned with the video.
+- **Stream and VOD Tabs:** Left-click a channel or VOD to open it in the current tab, or middle-click to open it in a background tab. VOD lists have their own tabs, and open tabs return after a restart. Enabling **Keep Background Stream Tabs Active** in **Settings > General** keeps open stream tabs active in the background so you can switch between streams immediately without loading waits. Background tabs are muted automatically so only the active stream outputs audio.
+- **Chat Panel:** Live chat via Kick Pusher WebSocket and Twitch IRCv3 WebSocket with VOD chat replay, subscriber badges, native channel and global emotes, 7TV/BTTV/FFZ third-party emotes, polls, pinned messages, announcements, recent-emotes strip, and smart auto-scroll. The chat panel can be closed or hidden completely (in-player gear menu, or the theater button in stream fullscreen).
+- **App Fullscreen and Mini Player:** `F11` fills the screen with the whole app window and keeps the sidebar and chat visible. When you leave the player for another screen, the stream continues in a mini player that you can drag and resize.
 - **Offline Channel Mode:** Opening VODs for an offline channel shows the VOD grid alongside that channel's live chat.
-- **Themes and Languages:** Five themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Soft Light`, `Cyber Slate`) and ten interface languages with live switching.
+- **Follow Lists and Notifications:** Connect Kick or Twitch, import a follow list once, or add channels by name. **How to connect** in **Settings > General > Follow Lists** shows each step. Live notifications can be switched per channel.
+- **Themes and Languages:** Nine themes (`OLED Black`, `Zen Dark`, `Midnight Blue`, `Emerald / Cyber Slate`, `Forest Night`, `Espresso`, `Plum Velvet`, `Soft Light`, `Sandstone`) and ten interface languages with live switching.
 - **Local Workspace and Encrypted Token Storage:** Account state and preferences stay local in SQLite, with OAuth and session tokens encrypted via Windows DPAPI (`CryptProtectData`).
 
 ### GPU Scalers (Best Quality to Lightest)
@@ -52,13 +56,13 @@ ZenLive plays Twitch and Kick streams through an embedded `libmpv` video surface
 
 ### Configurable Settings and Toggles
 
-- **Playback and Display (`Settings > General`):** Default stream quality, GPU scaler algorithm, max volume boost (`100%`–`200%`), monitor resolution (`1080p` / `1440p` / `4K`), panel type (`IPS/VA/TN` / `OLED`), and AI upscaling shader profiles (`Off`, `CfL + CAS`, `FSRCNNX`, `ArtCNN`).
+- **Playback and Display (`Settings > General`):** Default stream quality, GPU scaler algorithm, max volume boost (`100%`–`200%`), monitor resolution (`1080p` / `1440p` / `4K`), panel type (`IPS/VA/TN` / `OLED`), and image profiles for the chosen resolution, ordered by GPU load (`Default`, `Clean Image`, `Sharp`, then `Extra Sharp` for 1080p or `AI`, `AI Sharp` and `AI Ultra` for 1440p and 4K).
 - **App Behavior Toggles (`Settings > General` & `Notifications`):**
   - **Auto-reconnect** on dropped streams
   - **Desktop live notifications** (global toggle plus per-channel switches in the **Notifications** tab)
   - **Reopen last channel** on startup
   - **Minimize to system tray** when closing the window
-  - **Keep background tabs playing** so open stream tabs stay live for instant switching with no wait time while background tabs are muted automatically (only the active stream plays audio)
+  - **Keep Background Stream Tabs Active** so open stream tabs stay live for instant switching with no wait time while background tabs are muted automatically (only the active stream plays audio)
   - **Show/hide chat message input** box
 - **In-Player Quick Menu (Gear Icon):** Switch quality, playback speed (`1.0x`–`2.0x`), GPU scaler, upscaling profile, live chat panel visibility, chat input toggle, chat font size, auto or manual chat delay (`0`–`60s`), and `mpv` video stats overlay.
 
@@ -90,7 +94,7 @@ pip install curl_cffi
 
 ## Connecting Follow Lists (Twitch & Kick)
 
-ZenLive supports two ways to load your followed channels without OAuth developer credentials, under **Settings > General > Follow Lists**. You can also add single channels anytime using the `+` button in the sidebar.
+ZenLive supports two ways to load your followed channels without OAuth developer credentials, under **Settings > General > Follow Lists**. The **How to connect** button there shows the same steps inside the app. You can also add single channels anytime using the `+` button in the sidebar.
 
 ### Method 1: Automatic Follow Sync (`Connect`)
 
@@ -114,10 +118,10 @@ Connecting a read-only browser session cookie lets ZenLive automatically pull yo
 
 #### Updating or Disconnecting
 
-Once connected, the **Connect** button changes to **Update** and **Disconnect**:
+Once connected, the button shows **Connected ✓**:
 
-- Click **Update** to refresh an expired cookie and re-sync your follow list.
-- Click **Disconnect** to remove the encrypted session token from your local profile.
+- Click it to update an expired session token or remove only the token.
+- **Disconnect** removes the token and all saved channels for that platform. ZenLive asks for confirmation first.
 
 ### Method 2: One-Time Follow List Import (`Import Follow List`)
 
@@ -164,10 +168,11 @@ You can also connect a read-only follow list or optional session token in **Sett
 | `Left` / `Right` | Seek backward / forward 5 seconds |
 | `Up` / `Down` | Volume +5% / -5% |
 | `m` | Mute / Unmute |
-| `f` or `F11` | Toggle fullscreen (double-clicking video also works) |
+| `f` | Toggle stream fullscreen (double-clicking video also works) |
+| `F11` | Toggle fullscreen for the whole app window |
 | `Esc` | Exit fullscreen or theater mode |
 | `t` | Toggle theater mode |
-| `u` | Toggle AI upscaling shader |
+| `u` | Toggle the selected image profile |
 | `i` | Toggle `mpv` stats overlay |
 | `s` | Save screenshot (`Pictures\ZenLive`) |
 | `c` | Save 30-second clip (`Pictures\ZenLive`) |

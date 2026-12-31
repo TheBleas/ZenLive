@@ -425,6 +425,17 @@ class StreamlinkProxy:
         with self._lock:
             return self._paused
 
+    def is_streaming(self) -> bool:
+        """Alt süreç çalışıyor ve yerel adres yeni bir izleyiciyi hemen besleyebiliyorsa True döner."""
+        with self._lock:
+            return (
+                not self._stop_event.is_set()
+                and not self._paused
+                and self._server is not None
+                and self._proc is not None
+                and self._proc.poll() is None
+            )
+
     def get_last_stderr_tail(self) -> list[str]:
         with self._lock:
             return list(self._last_stderr_tail)

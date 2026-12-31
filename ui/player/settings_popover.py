@@ -305,7 +305,7 @@ class _PlayerSettingsPopover(tk.Toplevel):
                 text=txt,
                 anchor="w",
                 text_color=p.text_primary,
-                font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+                font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
             ).pack(side="left", padx=(12, 6))
             sw = ctk.CTkSwitch(
                 sw_row,
@@ -331,7 +331,7 @@ class _PlayerSettingsPopover(tk.Toplevel):
             text=t("popover.chat_font"),
             anchor="w",
             text_color=p.text_primary,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
         ).pack(side="left", padx=(12, 6))
 
         f_ctrl = ctk.CTkFrame(font_row, fg_color="transparent")
@@ -384,7 +384,7 @@ class _PlayerSettingsPopover(tk.Toplevel):
             text=t("popover.chat_delay"),
             anchor="w",
             text_color=p.text_primary,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
         ).pack(side="left", padx=(12, 6))
 
         d_ctrl = ctk.CTkFrame(delay_row, fg_color="transparent")

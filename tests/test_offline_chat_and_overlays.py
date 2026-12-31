@@ -406,7 +406,7 @@ def test_offline_vod_shows_side_by_side_chat_and_dismissible_overlays(db) -> Non
         assert pv._active_announcements == []
         assert pv.chat_overlay_stack.winfo_manager() == ""
 
-        # 3) Aktif sekme varken VOD paneli kapatılınca sohbet aktif sekmeye geri dönmeli
+        # 3) VOD listesi sekmesinden yayın sekmesine geçilince panel gizlenmeli, sohbet o yayına dönmeli
         live_tab = _StreamTab(
             tab_id="live:kick:live_streamer",
             platform="kick",
@@ -417,10 +417,8 @@ def test_offline_vod_shows_side_by_side_chat_and_dismissible_overlays(db) -> Non
             started=True,
         )
         pv._stream_tabs.append(live_tab)
-        pv._active_tab_id = live_tab.tab_id
-        pv.active_channel = live_ch
-
-        pv.close_vod_panel(restore_chat=True)
+        pv._start_tab_playback = lambda *_a, **_kw: None  # type: ignore[method-assign]
+        pv.switch_stream_tab(live_tab.tab_id)
         root.update_idletasks()
         assert pv._vod_panel_open is False
         assert pv.chat_channel_hdr.winfo_manager() == ""
@@ -580,8 +578,6 @@ def test_vod_card_hover_never_sticks_and_child_leave_fires() -> None:
             theme_manager=tm,
             on_select_vod=lambda _v: None,
             on_watch_live=lambda _c: None,
-            on_open_url=lambda _u: None,
-            on_close=lambda: None,
         )
         panel.pack(fill="both", expand=True)
         ch = ChannelInfo(platform="kick", channel_slug="tester", display_name="Tester", is_live=False)

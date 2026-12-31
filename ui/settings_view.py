@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import tkinter as tk
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import customtkinter as ctk
 
-from assets.logo_assets import get_check_icon, get_platform_wordmark
+from assets.logo_assets import get_check_icon, get_chevron_icon, get_platform_wordmark
 from assets.media_cache import get_media_cache
 from core.config import (
     BOOST_STEPS,
@@ -23,7 +24,7 @@ from core.config import (
     get_upscale_options_for_monitor,
     resolve_upscale_profile,
 )
-from core.display import get_window_scaling_factor, scaled_tk_font_px
+from core.display import get_widget_scaling_factor, get_window_scaling_factor, scaled_tk_font_px
 from core.i18n import (
     LANGUAGE_TAB_TITLE,
     LanguageManager,
@@ -38,6 +39,12 @@ from core.i18n import (
 from core.models import ChannelInfo
 from providers.base import BasePlatformProvider
 from themes.theme_manager import ThemePalette
+from ui.motion import (
+    SUBTAB_FADE_MS,
+    ParkedViewMixin,
+    park_widget,
+    unpark_widget,
+)
 from ui.widgets import (
     BADGE_RADIUS,
     BTN_RADIUS,
@@ -45,6 +52,7 @@ from ui.widgets import (
     INPUT_RADIUS,
     AnimatedToggleSwitch,
     ConfirmDialog,
+    ConnectGuideDialog,
     InfoIconButton,
     KickSessionDialog,
     TwitchSessionDialog,
@@ -64,7 +72,191 @@ __all__ = ["SettingsView"]
 _MULTI_SPLIT_RE = re.compile(r"[\s,;]+")
 
 
-class SettingsView(ctk.CTkFrame):
+_NOTIF_ROW_MARGIN = 5  # Görünen alanın üstünde ve altında hazır tutulan bildirim satırı sayısı
+
+
+class _NotifRow(tk.Canvas):
+    """Tek bildirim satırı. Yazılar ve avatar tuvale çizilir; satır başına az pencere, hızlı açılış demektir."""
+
+    def __init__(self, master: Any, *, scale: float, bg: str) -> None:
+        super().__init__(master, bg=bg, bd=0, highlightthickness=0)
+        self._sc = scale
+        self._photo: Any = None
+        self.is_live: bool = False
+        text_x = 50 * scale
+        self._avatar_id = self.create_image(25 * scale, 24 * scale, anchor="center")
+        self._name_id = self.create_text(text_x, 16 * scale, anchor="w")
+        self._live_id = self.create_text(text_x, 16 * scale, anchor="w", state="hidden")
+        self._sub_id = self.create_text(text_x, 33 * scale, anchor="w")
+
+    def set_avatar(self, image: Any) -> None:
+        mode = "light" if ctk.get_appearance_mode() == "Light" else "dark"
+        self._photo = image.create_scaled_photo_image(self._sc, mode)
+        self.itemconfigure(self._avatar_id, image=self._photo)
+
+    def set_content(self, *, name: str, sub: str, is_live: bool, live_text: str) -> None:
+        self.is_live = bool(is_live)
+        for item_id, text in ((self._name_id, name), (self._sub_id, sub), (self._live_id, live_text)):
+            if self.itemcget(item_id, "text") != text:
+                self.itemconfigure(item_id, text=text)
+        self.itemconfigure(self._live_id, state="normal" if self.is_live else "hidden")
+        self._align_live()
+
+    def get_name(self) -> str:
+        return str(self.itemcget(self._name_id, "text"))
+
+    def set_colors(self, *, bg: str, name: str, sub: str, live: str) -> None:
+        self.configure(bg=bg)
+        self.itemconfigure(self._name_id, fill=name)
+        self.itemconfigure(self._sub_id, fill=sub)
+        self.itemconfigure(self._live_id, fill=live)
+
+    def set_fonts(self, *, name_px: int, sub_px: int, live_px: int) -> None:
+        self.itemconfigure(self._name_id, font=(FONT_FAMILY, name_px, "bold"))
+        self.itemconfigure(self._sub_id, font=(FONT_FAMILY, sub_px))
+        self.itemconfigure(self._live_id, font=(FONT_FAMILY, live_px, "bold"))
+        self._align_live()
+
+    def _align_live(self) -> None:
+        box = self.bbox(self._name_id)
+        if box:
+            self.coords(self._live_id, box[2] + 7 * self._sc, 16 * self._sc)
+
+
+class _SettingsSection(ctk.CTkFrame):
+    """Yalnızca başlığı görünen ayar kartı; başlığa tıklanınca içeriği altında açılır.
+
+    İçerik ilk açılışta kurulur ve kapanınca kaldırılmaz. Bölüm tek adımda açılır; hareketi, yeni
+    yerleşimin üstüne konan ekran görüntüsü verir (``ScreenTransition.slide``).
+    """
+
+    _CHEVRON_PX = 14
+
+    def __init__(
+        self,
+        master: Any,
+        *,
+        title: str,
+        theme_manager: Any,
+        build: Callable[[Any], Iterator[None]],
+        animate: Callable[["_SettingsSection", Callable[[], None]], None],
+    ) -> None:
+        p = theme_manager.current
+        super().__init__(master, corner_radius=14, border_width=1, fg_color=p.card, border_color=p.border)
+        self.theme_manager = theme_manager
+        self.is_open: bool = False
+        self.is_built: bool = False
+        self._build = build
+        self._job: Iterator[None] | None = None
+        self._animate = animate
+        self._hovered: bool = False
+
+        self.grid_columnconfigure(0, weight=1)
+        self.header = ctk.CTkFrame(self, fg_color="transparent", cursor="hand2")
+        self.header.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 5))
+        self.title_lbl = ctk.CTkLabel(
+            self.header,
+            text=title,
+            anchor="w",
+            height=40,
+            text_color=p.text_primary,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
+        )
+        self.title_lbl.pack(side="left", padx=(12, 0))
+        self.chevron_lbl = ctk.CTkLabel(self.header, text="", width=24)
+        self.chevron_lbl.pack(side="right", padx=(0, 8))
+        self._paint_chevron()
+
+        self._clip = tk.Frame(self, height=1, bg=p.card, bd=0, highlightthickness=0)
+        self._clip.grid(row=1, column=0, sticky="ew", padx=int(14 * get_widget_scaling_factor(self)), pady=(0, 2))
+        self.body = ctk.CTkFrame(self._clip, fg_color=p.card, corner_radius=0)
+        self.body.grid_columnconfigure(0, weight=1)
+        self.body.bind("<Configure>", self._on_body_configure, add="+")
+
+    def bind_header(self, *exclude: Any) -> None:
+        bind_clickable_tree(
+            self.header,
+            on_click=self.toggle,
+            on_enter=lambda: self._set_hovered(True),
+            on_leave=lambda: self._set_hovered(False),
+            exclude=exclude,
+        )
+
+    def build_step(self) -> bool:
+        """İçeriğin bir parçasını kurar; kurulacak parça kalmadıysa ``False`` döner."""
+        if self.is_built:
+            return False
+        if self._job is None:
+            # Gövde kapalıyken de yerleşik kalır; açılış yalnızca kırpma yüksekliğini değiştirir
+            unpark_widget(self.body)
+            self._job = self._build(self.body)
+        next(self._job, None)
+        return not self.is_built
+
+    def ensure_built(self) -> None:
+        while self.build_step():
+            pass
+
+    def toggle(self) -> None:
+        self.set_open(not self.is_open)
+
+    def set_open(self, is_open: bool, *, animate: bool = True) -> None:
+        if is_open == self.is_open:
+            return
+        if is_open:
+            # Yerleşim, bölüm açık sayılmadan biter; yoksa gövde açılırken satır satır büyür
+            self.ensure_built()
+            self.update_idletasks()
+
+        def _change() -> None:
+            self.is_open = is_open
+            self._fit_clip()
+            self._paint_chevron()
+
+        if animate:
+            self._animate(self, _change)
+        else:
+            _change()
+
+    @property
+    def content_height(self) -> int:
+        """Başlığın altında görünen içeriğin piksel yüksekliği."""
+        return int(self._clip.cget("height"))
+
+    @property
+    def closed_height(self) -> int:
+        """Kartın yalnızca başlıkken kapladığı piksel yüksekliği."""
+        return int(self.winfo_height()) - int(self._clip.winfo_height()) + 1
+
+    def _fit_clip(self) -> None:
+        self._clip.configure(height=max(1, int(self.body.winfo_reqheight())) if self.is_open else 1)
+
+    def _on_body_configure(self, _event: tk.Event) -> None:
+        if self.is_open:
+            self._fit_clip()
+
+    def _set_hovered(self, hovered: bool) -> None:
+        self._hovered = hovered
+        p = self.theme_manager.current
+        self.configure(border_color=p.border_focus if hovered else p.border)
+        self._paint_chevron()
+
+    def _paint_chevron(self) -> None:
+        p = self.theme_manager.current
+        angle = 180 if self.is_open else 0
+        image = get_chevron_icon(p.text_primary if self._hovered else p.text_secondary, self._CHEVRON_PX, angle)
+        if self.chevron_lbl.cget("image") is not image:
+            self.chevron_lbl.configure(image=image)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        self.configure(fg_color=palette.card, border_color=palette.border)
+        self.title_lbl.configure(text_color=palette.text_primary)
+        self._clip.configure(bg=palette.card)
+        self.body.configure(fg_color=palette.card)
+        self._paint_chevron()
+
+
+class SettingsView(ParkedViewMixin, ctk.CTkFrame):
     """Sadeleştirilmiş 3 sekmeli Ayarlar görünümü: Genel, Temalar ve Bildirimler."""
 
     def __init__(self, master: Any, app: "ZenLiveApp") -> None:
@@ -83,6 +275,9 @@ class SettingsView(ctk.CTkFrame):
         self._resize_after_id: str | None = None
         self._last_layout_mode: str = ""
         self._notif_rows: dict[str, list[dict[str, Any]]] = {"kick": [], "twitch": []}
+        self._notif_keys: dict[str, list[str]] = {"kick": [], "twitch": []}
+        self._notif_channels: dict[str, list[ChannelInfo]] = {"kick": [], "twitch": []}
+        self._notif_metrics: tuple[int, int] | None = None
         self._notif_col_refs: dict[str, dict[str, Any]] = {}
         self._theme_cards: dict[str, dict[str, Any]] = {}
         self._lang_cards: dict[str, dict[str, Any]] = {}
@@ -92,14 +287,18 @@ class SettingsView(ctk.CTkFrame):
         self._upscale_info_buttons: list[InfoIconButton] = []
         self._pref_rows: list[dict[str, Any]] = []
         self._pref_dividers: list[ctk.CTkFrame] = []
-        self._upscale_profile_id: str = "fsrcnnx8"
+        self._upscale_profile_id: str = "off"
         self.themes_pane: ctk.CTkFrame | None = None
         self.notifications_pane: ctk.CTkFrame | None = None
         self.language_pane: ctk.CTkFrame | None = None
         self._themes_built: bool = False
         self._notifs_built: bool = False
         self._language_built: bool = False
-        self._applied_theme_id: str | None = None
+        self._stale_theme_tabs: set[str] = set()
+        self._sections: dict[str, _SettingsSection] = {}
+        self._upscale_sig: Any = None
+        self._tab_jobs: dict[str, Iterator[None]] = {}
+        self._warm_up_id: str | None = None
 
         p = self.theme_manager.current
         self.configure(fg_color=p.bg)
@@ -116,6 +315,8 @@ class SettingsView(ctk.CTkFrame):
         )
         self.scroll.grid(row=0, column=0, sticky="nsew")
         self.scroll.grid_columnconfigure(0, weight=1)
+        self.scroll._parent_canvas.configure(yscrollcommand=self._on_page_scrolled)
+        self.scroll.bind("<Configure>", lambda _e: self._sync_scroll_region())
 
         self.content = ctk.CTkFrame(self.scroll, fg_color="transparent")
         self.content.grid(row=0, column=0, sticky="ew", padx=36, pady=24)
@@ -202,19 +403,97 @@ class SettingsView(ctk.CTkFrame):
         apply_hover_border(self.tab_language_btn, self.theme_manager)
 
         # Sekme gövdeleri
-        self.tab_holder = ctk.CTkFrame(self.content, fg_color="transparent")
+        # Gizli sekmeler kaldırılmaz, dışarıda bekler; yükseklik görünen sekmeden alınır
+        self.tab_holder = tk.Frame(self.content, bg=p.bg, bd=0, highlightthickness=0, height=1)
         self.tab_holder.grid(row=1, column=0, sticky="ew")
-        self.tab_holder.grid_columnconfigure(0, weight=1)
 
         self._build_general_tab(p)
-        self.general_pane.grid(row=0, column=0, sticky="ew")
+        self._show_pane(self.general_pane)
         self._style_subtabs(p)
-        self._applied_theme_id = p.id
 
-        self._unsub = self.theme_manager.subscribe(self.apply_theme)
+        self._unsub = self.theme_manager.subscribe(self._on_theme_changed)
         self._lang_unsub = self.language_manager.subscribe(self.apply_language)
         self.bind("<Configure>", self._on_configure, add="+")
         self.bind("<Destroy>", self._on_destroy, add="+")
+        self._schedule_warm_up(self._WARM_UP_DELAY_MS)
+
+    # ------------------------------------------------------------------
+    # Sekme gövdeleri: dışarıda bekletme ve boşta hazırlama
+    # ------------------------------------------------------------------
+
+    _WARM_UP_DELAY_MS = 700
+    _WARM_UP_STEP_MS = 45
+
+    def _new_pane(self) -> ctk.CTkFrame:
+        pane = ctk.CTkFrame(self.tab_holder, fg_color=self.theme_manager.current.bg, corner_radius=0)
+        pane.grid_columnconfigure(0, weight=1)
+        tk.Place.place_configure(pane, x=-30000, y=0, width=max(1, self.tab_holder.winfo_width()))
+        pane.bind("<Configure>", lambda _e, w=pane: self._on_pane_configure(w), add="+")
+        return pane
+
+    def _active_pane(self) -> ctk.CTkFrame | None:
+        return {
+            "general": self.general_pane,
+            "themes": self.themes_pane,
+            "notifications": self.notifications_pane,
+            "language": self.language_pane,
+        }.get(self._active_tab)
+
+    def _on_pane_configure(self, pane: ctk.CTkFrame) -> None:
+        if pane is self._active_pane():
+            self._fit_tab_holder(pane)
+
+    def _fit_tab_holder(self, pane: ctk.CTkFrame) -> None:
+        height = max(1, int(pane.winfo_reqheight()))
+        if int(self.tab_holder.cget("height")) != height:
+            self.tab_holder.configure(height=height)
+
+    def _show_pane(self, pane: ctk.CTkFrame | None) -> None:
+        for other in (self.general_pane, self.themes_pane, self.notifications_pane, self.language_pane):
+            if other is not None and other is not pane and int(other.winfo_x()) >= 0:
+                park_widget(other)
+                tk.Place.place_configure(other, height="")
+        if pane is not None:
+            unpark_widget(pane)
+            self._fit_tab_holder(pane)
+
+    def _finish_tab_job(self, name: str, build: Callable[[], Iterator[None]]) -> None:
+        for _ in self._tab_jobs.setdefault(name, build()):
+            pass
+
+    def _schedule_warm_up(self, delay_ms: int) -> None:
+        if self._warm_up_id is None:
+            self._warm_up_id = self.after(delay_ms, self._warm_up)
+
+    def _warm_up(self) -> None:
+        """Ayarlar açıkken kapalı bölümleri ve sekmeleri küçük parçalar hâlinde önceden kurar."""
+        self._warm_up_id = None
+        if not self.winfo_exists() or self.is_parked:
+            return
+        transition = getattr(self.app, "transition", None)
+        busy = transition is not None and transition.is_running
+        if busy or not self.winfo_viewable():
+            self._schedule_warm_up(200)
+            return
+        for section in self._sections.values():
+            if not section.is_built:
+                section.build_step()
+                self._schedule_warm_up(self._WARM_UP_STEP_MS)
+                return
+        for name, built, build, ensure in (
+            ("themes", self._themes_built, self._build_themes_tab, self._ensure_themes_tab),
+            ("language", self._language_built, self._build_language_tab, self._ensure_language_tab),
+        ):
+            if built:
+                continue
+            if next(self._tab_jobs.setdefault(name, build()), "done") == "done":
+                ensure()
+            self._schedule_warm_up(self._WARM_UP_STEP_MS)
+            return
+
+    def show_view(self) -> None:
+        super().show_view()
+        self._schedule_warm_up(self._WARM_UP_DELAY_MS)
 
     def _t(self, key: str, **kwargs: Any) -> str:
         return self.language_manager.t(key, **kwargs)
@@ -232,6 +511,12 @@ class SettingsView(ctk.CTkFrame):
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self or event.widget is getattr(self, "_canvas", None):
             self._cancel_notif_chunk_job()
+            if self._warm_up_id:
+                try:
+                    self.after_cancel(self._warm_up_id)
+                except Exception:
+                    pass
+                self._warm_up_id = None
             if self._resize_after_id:
                 try:
                     self.after_cancel(self._resize_after_id)
@@ -276,6 +561,23 @@ class SettingsView(ctk.CTkFrame):
 
         if self._notifs_built and self._active_tab == "notifications":
             self._configure_notif_fonts(self.theme_manager.current)
+            if self._notif_metrics is not None and self._notif_metrics != self._notif_row_metrics():
+                self._rebuild_notifications_lists(force=True)
+            self._schedule_notif_viewport_sync()
+
+    def _sync_scroll_region(self) -> None:
+        """Kaydırma alanını içeriğe eşitler; Tk alan değişince bütün sayfayı yeniden çizer."""
+        if not self.winfo_exists():
+            return
+        canvas = self.scroll._parent_canvas
+        region = " ".join(str(v) for v in canvas.bbox("all") or ())
+        if region and str(canvas.cget("scrollregion")) != region:
+            canvas.configure(scrollregion=region)
+
+    def _on_page_scrolled(self, first: Any, last: Any) -> None:
+        self.scroll._scrollbar.set(first, last)
+        if self._notifs_built and self._active_tab == "notifications":
+            self._schedule_notif_viewport_sync()
 
     def _relayout_responsive_grids(self, *, compact: bool, lw: int) -> None:
         # 0. Üst başlık ve sekme çubuğu
@@ -305,26 +607,28 @@ class SettingsView(ctk.CTkFrame):
                     c.grid_configure(row=r, column=col, padx=(0 if col == 0 else 8, 0 if col == 1 else 8), pady=4)
 
         # 2. Oynatıcı & Monitör Sütunları
-        if compact:
-            self.playback_grid.grid_columnconfigure(0, weight=1)
-            self.playback_grid.grid_columnconfigure(1, weight=0)
-            self._quality_col.grid_configure(row=0, column=0, padx=0, pady=(0, 10))
-            self._scaler_col.grid_configure(row=0, column=0)
-            self._scaler_col.grid_configure(row=1, column=0, padx=0, pady=(0, 10))
+        if self._is_section_built("player"):
+            if compact:
+                self.playback_grid.grid_columnconfigure(0, weight=1)
+                self.playback_grid.grid_columnconfigure(1, weight=0)
+                self._quality_col.grid_configure(row=0, column=0, padx=0, pady=(0, 10))
+                self._scaler_col.grid_configure(row=1, column=0, padx=0, pady=(0, 10))
+            else:
+                self.playback_grid.grid_columnconfigure((0, 1), weight=1)
+                self._quality_col.grid_configure(row=0, column=0, padx=(0, 10), pady=0)
+                self._scaler_col.grid_configure(row=0, column=1, padx=(10, 0), pady=0)
 
-            self._monitor_box.grid_columnconfigure((0, 1), weight=0)
-            self._monitor_box.grid_columnconfigure(0, weight=1)
-            for idx, mon_col in enumerate(self._mon_cols):
-                mon_col.grid_configure(row=idx, column=0, padx=0, pady=(0, 8))
-        else:
-            self.playback_grid.grid_columnconfigure((0, 1), weight=1)
-            self._quality_col.grid_configure(row=0, column=0, padx=(0, 10), pady=0)
-            self._scaler_col.grid_configure(row=0, column=1, padx=(10, 0), pady=0)
-
-            self._monitor_box.grid_columnconfigure((0, 1), weight=1)
-            for idx, mon_col in enumerate(self._mon_cols):
-                px = (0, 8) if idx == 0 else (8, 0)
-                mon_col.grid_configure(row=0, column=idx, padx=px, pady=0)
+        if self._is_section_built("monitor"):
+            if compact:
+                self._monitor_box.grid_columnconfigure((0, 1), weight=0)
+                self._monitor_box.grid_columnconfigure(0, weight=1)
+                for idx, mon_col in enumerate(self._mon_cols):
+                    mon_col.grid_configure(row=idx, column=0, padx=0, pady=(0, 8))
+            else:
+                self._monitor_box.grid_columnconfigure((0, 1), weight=1)
+                for idx, mon_col in enumerate(self._mon_cols):
+                    px = (0, 8) if idx == 0 else (8, 0)
+                    mon_col.grid_configure(row=0, column=idx, padx=px, pady=0)
 
         # 3. Temalar Izgarası
         if self._themes_built and self.themes_pane is not None:
@@ -376,71 +680,131 @@ class SettingsView(ctk.CTkFrame):
     def _build_general_tab(self, p: ThemePalette | None = None) -> None:
         if p is None:
             p = self.theme_manager.current
-        self.general_pane = ctk.CTkFrame(self.tab_holder, fg_color="transparent")
-        self.general_pane.grid_columnconfigure(0, weight=1)
+        self.general_pane = self._new_pane()
 
-        # ------------------------------------------------------------------
-        # Kart 1: Takip Listeleri (Kick & Twitch)
-        # ------------------------------------------------------------------
-        self.follows_card = ctk.CTkFrame(
-            self.general_pane,
-            corner_radius=14,
-            border_width=1,
-            fg_color=p.card,
-            border_color=p.border,
-        )
-        self.follows_card.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        self.follows_card.grid_columnconfigure(0, weight=1)
+        self.reconnect_var = tk.BooleanVar(value=True)
+        self.notif_var = tk.BooleanVar(value=True)
+        self.open_last_var = tk.BooleanVar(value=False)
+        self.minimize_to_tray_var = tk.BooleanVar(value=False)
+        self.keep_bg_playing_var = tk.BooleanVar(value=False)
+        self.chat_input_enabled_var = tk.BooleanVar(value=True)
 
-        f_hdr = ctk.CTkFrame(self.follows_card, fg_color="transparent")
-        f_hdr.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 12))
+        self._mon_res_to_lbl = dict(MONITOR_RESOLUTIONS)
+        self._mon_lbl_to_res = {lbl: key for key, lbl in MONITOR_RESOLUTIONS}
+        self._mon_panel_to_lbl = dict(MONITOR_PANELS)
+        self._mon_lbl_to_panel = {lbl: key for key, lbl in MONITOR_PANELS}
 
-        self.follows_title_lbl = ctk.CTkLabel(
-            f_hdr,
-            text=self._t("settings.follows.title"),
-            anchor="w",
-            text_color=p.text_primary,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
-        )
-        self.follows_title_lbl.pack(side="left")
+        for row, (key, title_key, build) in enumerate(
+            (
+                ("follows", "settings.follows.title", self._build_follows_section),
+                ("player", "settings.player.title", self._build_player_section),
+                ("monitor", "settings.monitor.title", self._build_monitor_section),
+                ("prefs", "settings.prefs.title", self._build_prefs_section),
+            )
+        ):
+            section = _SettingsSection(
+                self.general_pane,
+                title=self._t(title_key),
+                theme_manager=self.theme_manager,
+                build=lambda body, k=key, fn=build: self._build_section(k, body, fn),
+                animate=self._animate_section,
+            )
+            section.grid(row=row, column=0, sticky="ew", pady=(0, 12))
+            self._sections[key] = section
+
+        self.follows_card = self._sections["follows"]
+        self.player_cfg_card = self._sections["player"]
+        self.monitor_card = self._sections["monitor"]
+        self.prefs_card = self._sections["prefs"]
 
         self.follows_info_btn = self._make_info_btn(
-            f_hdr,
+            self.follows_card.header,
             lambda: self._t("settings.follows.info"),
         )
         self.follows_info_btn.pack(side="left", padx=(6, 0))
 
-        self.follows_grid = ctk.CTkFrame(self.follows_card, fg_color="transparent")
-        self.follows_grid.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 18))
-        self._build_follow_list_cards(p)
-
-        # ------------------------------------------------------------------
-        # Kart 2: Oynatıcı & Ses
-        # ------------------------------------------------------------------
-        self.player_cfg_card = ctk.CTkFrame(
-            self.general_pane,
-            corner_radius=14,
-            border_width=1,
-            fg_color=p.card,
-            border_color=p.border,
+        # Mevcut monitör ayarlama özeti arayüzü bozmadan (i) ipucunda gösterilir
+        self.mon_tuning_lbl = ctk.CTkLabel(
+            self.monitor_card.header,
+            text=describe_monitor_tuning("1080p", "ips_va"),
+            text_color=p.text_secondary,
         )
-        self.player_cfg_card.grid(row=1, column=0, sticky="ew", pady=(0, 14))
-        self.player_cfg_card.grid_columnconfigure(0, weight=1)
+        self.monitor_info_btn = self._make_info_btn(
+            self.monitor_card.header,
+            lambda: str(self.mon_tuning_lbl.cget("text")),
+            wraplength=360,
+        )
+        self.monitor_info_btn.pack(side="left", padx=(6, 0))
 
-        p_hdr = ctk.CTkFrame(self.player_cfg_card, fg_color="transparent")
-        p_hdr.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 12))
+        self.follows_card.bind_header(self.follows_info_btn)
+        self.player_cfg_card.bind_header()
+        self.monitor_card.bind_header(self.monitor_info_btn)
+        self.prefs_card.bind_header()
 
-        self.cfg_title_1 = ctk.CTkLabel(
-            p_hdr,
-            text=self._t("settings.player.title"),
-            anchor="w",
+        self._build_legacy_card(p)
+
+    def _animate_section(self, section: _SettingsSection, change: Callable[[], None]) -> None:
+        """Bölümü tek adımda açıp kapatır, altındaki kartları ekran görüntüsüyle kaydırır."""
+        transition = getattr(self.app, "transition", None)
+        if transition is None:
+            change()
+            return
+        viewport = self.scroll._parent_canvas
+        corner = int(14 * get_widget_scaling_factor(self))
+        before = section.content_height
+        player = getattr(self.app, "_player_view", None)
+        transition.slide(
+            viewport,
+            change,
+            cut=section.winfo_rooty() - viewport.winfo_rooty() + section.closed_height - corner,
+            distance=lambda: section.content_height - before,
+            live=player if player is not None and player.is_mini_player_active else None,
+        )
+
+    def _is_section_built(self, key: str) -> bool:
+        section = self._sections.get(key)
+        return section is not None and section.is_built
+
+    def ensure_general_sections(self) -> None:
+        """Henüz açılmamış bütün Genel bölümlerini kurar."""
+        for section in self._sections.values():
+            section.ensure_built()
+
+    def _build_section(
+        self, key: str, body: Any, build: Callable[[Any, ThemePalette], Iterator[None]]
+    ) -> Iterator[None]:
+        yield from build(body, self.theme_manager.current)
+        self._sections[key].is_built = True
+        if key == "follows":
+            self._refresh_follow_cards(force=True)
+        else:
+            self._load_preferences_into_controls()
+        if self._last_layout_mode:
+            self._relayout_responsive_grids(compact=self._last_layout_mode == "compact", lw=0)
+
+    def _build_follows_section(self, body: Any, p: ThemePalette) -> Iterator[None]:
+        self.follows_grid = ctk.CTkFrame(body, fg_color="transparent")
+        self.follows_grid.grid(row=0, column=0, sticky="ew", padx=6, pady=(4, 6))
+        self.guide_btn = ctk.CTkButton(
+            body,
+            text=self._t("guide.btn"),
+            height=32,
+            corner_radius=8,
+            border_width=0,
+            fg_color=p.surface_alt,
+            hover_color=p.card_hover,
             text_color=p.text_primary,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+            command=self._open_connect_guide,
         )
-        self.cfg_title_1.pack(side="left")
+        self.guide_btn.grid(row=1, column=0, sticky="w", padx=6, pady=(0, 14))
+        apply_hover_border(self.guide_btn, self.theme_manager)
+        yield from self._build_follow_list_cards(p)
+        yield
 
-        self.playback_grid = ctk.CTkFrame(self.player_cfg_card, fg_color="transparent")
-        self.playback_grid.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 14))
+    def _build_player_section(self, body: Any, p: ThemePalette) -> Iterator[None]:
+        self.playback_grid = ctk.CTkFrame(body, fg_color="transparent")
+        self.playback_grid.grid(row=0, column=0, sticky="ew", padx=6, pady=(2, 14))
         self.playback_grid.grid_columnconfigure((0, 1), weight=1)
 
         col_q = ctk.CTkFrame(self.playback_grid, fg_color="transparent")
@@ -479,6 +843,7 @@ class SettingsView(ctk.CTkFrame):
         )
         self.quality_menu.pack(fill="x")
 
+        yield
         col_s = ctk.CTkFrame(self.playback_grid, fg_color="transparent")
         col_s.grid(row=0, column=1, sticky="ew", padx=(10, 0))
         self._scaler_col = col_s
@@ -515,8 +880,9 @@ class SettingsView(ctk.CTkFrame):
         )
         self.scaler_menu.pack(fill="x")
 
-        boost_box = ctk.CTkFrame(self.player_cfg_card, fg_color="transparent")
-        boost_box.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 18))
+        yield
+        boost_box = ctk.CTkFrame(body, fg_color="transparent")
+        boost_box.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 14))
         self._boost_box = boost_box
 
         boost_hdr = ctk.CTkFrame(boost_box, fg_color="transparent")
@@ -549,52 +915,11 @@ class SettingsView(ctk.CTkFrame):
             command=self._on_boost_seg_changed,
         )
         self.boost_seg.pack(fill="x")
+        yield
 
-        # ------------------------------------------------------------------
-        # Kart 3: Monitör & AI Upscale
-        # ------------------------------------------------------------------
-        self.monitor_card = ctk.CTkFrame(
-            self.general_pane,
-            corner_radius=14,
-            border_width=1,
-            fg_color=p.card,
-            border_color=p.border,
-        )
-        self.monitor_card.grid(row=2, column=0, sticky="ew", pady=(0, 14))
-        self.monitor_card.grid_columnconfigure(0, weight=1)
-
-        mon_top = ctk.CTkFrame(self.monitor_card, fg_color="transparent")
-        mon_top.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 12))
-
-        self.lbl_monitor_hdr = ctk.CTkLabel(
-            mon_top,
-            text=self._t("settings.monitor.title"),
-            anchor="w",
-            text_color=p.text_primary,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
-        )
-        self.lbl_monitor_hdr.pack(side="left")
-
-        # Mevcut monitör ayarlama özeti arayüzü bozmadan (i) ipucunda gösterilir
-        self.mon_tuning_lbl = ctk.CTkLabel(
-            mon_top,
-            text=describe_monitor_tuning("1080p", "ips_va"),
-            text_color=p.text_secondary,
-        )
-        self.monitor_info_btn = self._make_info_btn(
-            mon_top,
-            lambda: str(self.mon_tuning_lbl.cget("text")),
-            wraplength=360,
-        )
-        self.monitor_info_btn.pack(side="left", padx=(6, 0))
-
-        self._mon_res_to_lbl = dict(MONITOR_RESOLUTIONS)
-        self._mon_lbl_to_res = {lbl: key for key, lbl in MONITOR_RESOLUTIONS}
-        self._mon_panel_to_lbl = dict(MONITOR_PANELS)
-        self._mon_lbl_to_panel = {lbl: key for key, lbl in MONITOR_PANELS}
-
-        monitor_box = ctk.CTkFrame(self.monitor_card, fg_color="transparent")
-        monitor_box.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 14))
+    def _build_monitor_section(self, body: Any, p: ThemePalette) -> Iterator[None]:
+        monitor_box = ctk.CTkFrame(body, fg_color="transparent")
+        monitor_box.grid(row=0, column=0, sticky="ew", padx=6, pady=(2, 14))
         monitor_box.grid_columnconfigure((0, 1), weight=1)
         self._monitor_box = monitor_box
 
@@ -625,6 +950,7 @@ class SettingsView(ctk.CTkFrame):
         )
         self.mon_res_menu.pack(fill="x")
 
+        yield
         mon_c1 = ctk.CTkFrame(monitor_box, fg_color="transparent")
         mon_c1.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         self.lbl_mon_panel = ctk.CTkLabel(
@@ -653,8 +979,8 @@ class SettingsView(ctk.CTkFrame):
         self.mon_panel_menu.pack(fill="x")
         self._mon_cols = (mon_c0, mon_c1)
 
-        upscale_hdr_row = ctk.CTkFrame(self.monitor_card, fg_color="transparent")
-        upscale_hdr_row.grid(row=2, column=0, sticky="ew", padx=20, pady=(2, 8))
+        upscale_hdr_row = ctk.CTkFrame(body, fg_color="transparent")
+        upscale_hdr_row.grid(row=1, column=0, sticky="ew", padx=6, pady=(2, 8))
 
         self.lbl_upscale_hdr = ctk.CTkLabel(
             upscale_hdr_row,
@@ -669,41 +995,12 @@ class SettingsView(ctk.CTkFrame):
             lambda: self._t("settings.monitor.upscale_info"),
         ).pack(side="left", padx=(6, 0))
 
-        self.upscale_list_frame = ctk.CTkFrame(self.monitor_card, fg_color="transparent")
-        self.upscale_list_frame.grid(row=3, column=0, sticky="ew", padx=20, pady=(0, 14))
+        self.upscale_list_frame = ctk.CTkFrame(body, fg_color="transparent")
+        self.upscale_list_frame.grid(row=2, column=0, sticky="ew", padx=6, pady=(0, 10))
         self.upscale_list_frame.grid_columnconfigure(0, weight=1)
-        self._rebuild_upscale_profile_cards()
+        yield
 
-        # ------------------------------------------------------------------
-        # Kart 4: Davranış & Tercihler
-        # ------------------------------------------------------------------
-        self.prefs_card = ctk.CTkFrame(
-            self.general_pane,
-            corner_radius=14,
-            border_width=1,
-            fg_color=p.card,
-            border_color=p.border,
-        )
-        self.prefs_card.grid(row=3, column=0, sticky="ew", pady=(0, 14))
-        self.prefs_card.grid_columnconfigure(0, weight=1)
-
-        self.prefs_title_lbl = ctk.CTkLabel(
-            self.prefs_card,
-            text=self._t("settings.prefs.title"),
-            anchor="w",
-            text_color=p.text_primary,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
-        )
-        self.prefs_title_lbl.grid(row=0, column=0, sticky="w", padx=20, pady=(16, 8))
-
-        sw_btn_color = p.accent_fg if p.is_light else p.text_primary
-        self.reconnect_var = tk.BooleanVar(value=True)
-        self.notif_var = tk.BooleanVar(value=True)
-        self.open_last_var = tk.BooleanVar(value=False)
-        self.minimize_to_tray_var = tk.BooleanVar(value=False)
-        self.keep_bg_playing_var = tk.BooleanVar(value=False)
-        self.chat_input_enabled_var = tk.BooleanVar(value=True)
-
+    def _build_prefs_section(self, body: Any, p: ThemePalette) -> Iterator[None]:
         pref_specs: list[tuple[str, str, tk.BooleanVar, str]] = [
             ("sw_reconnect", "settings.prefs.reconnect", self.reconnect_var, "settings.prefs.reconnect_info"),
             ("sw_notif", "settings.prefs.notifs", self.notif_var, "settings.prefs.notifs_info"),
@@ -713,8 +1010,8 @@ class SettingsView(ctk.CTkFrame):
             ("sw_chat_input", "settings.prefs.chat_input", self.chat_input_enabled_var, "settings.prefs.chat_input_info"),
         ]
 
-        rows_wrap = ctk.CTkFrame(self.prefs_card, fg_color="transparent")
-        rows_wrap.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 12))
+        rows_wrap = ctk.CTkFrame(body, fg_color="transparent")
+        rows_wrap.grid(row=0, column=0, sticky="ew", padx=6, pady=(0, 10))
         rows_wrap.grid_columnconfigure(0, weight=1)
 
         self._pref_rows.clear()
@@ -743,20 +1040,21 @@ class SettingsView(ctk.CTkFrame):
             info_btn = self._make_info_btn(left, lambda k=help_key: self._t(k))
             info_btn.pack(side="left", padx=(6, 0))
 
-            sw = ctk.CTkSwitch(
+            sw = AnimatedToggleSwitch(
                 row,
-                text="",
-                width=46,
-                variable=var_obj,
-                progress_color=p.accent,
-                button_color=sw_btn_color,
-                button_hover_color=p.accent_hover,
-                fg_color=p.border,
-                command=self._persist_settings_from_controls,
+                value=var_obj.get(),
+                width=44,
+                height=24,
+                **self._pref_switch_colors(p),
+                command=lambda value, var=var_obj: self._on_pref_switch(var, value),
             )
             sw.grid(row=0, column=1, sticky="e")
+            # Tercih başka yerden değişince (ör. Bildirimler sekmesi) anahtar da değişir
+            var_obj.trace_add("write", lambda *_a, s=sw, v=var_obj: s.winfo_exists() and s.set(v.get()))
             setattr(self, attr_name, sw)
             self._pref_rows.append({"lbl": lbl, "lbl_key": lbl_key, "info": info_btn, "sw": sw})
+            if idx == len(pref_specs) // 2:
+                yield
 
             if idx < len(pref_specs) - 1:
                 div = ctk.CTkFrame(rows_wrap, height=1, corner_radius=0, fg_color=p.border)
@@ -764,9 +1062,22 @@ class SettingsView(ctk.CTkFrame):
                 grid_r += 1
                 self._pref_dividers.append(div)
 
-        # ------------------------------------------------------------------
-        # Kart 5: Eski Ayarlar (kanallar.json — yalnızca mevcutsa görünür)
-        # ------------------------------------------------------------------
+    def _on_pref_switch(self, var: tk.BooleanVar, value: bool) -> None:
+        var.set(value)
+        self._persist_settings_from_controls()
+
+    @staticmethod
+    def _pref_switch_colors(p: ThemePalette) -> dict[str, str]:
+        return {
+            "bg_color": p.card,
+            "track_off": p.border,
+            "track_on": p.accent,
+            "thumb_off": "#FFFFFF",
+            "thumb_on": p.accent_fg,
+        }
+
+    def _build_legacy_card(self, p: ThemePalette) -> None:
+        """Eski kanallar.json içe aktarma kartı; yalnızca dosya varsa görünür."""
         self.legacy_card = ctk.CTkFrame(
             self.general_pane,
             corner_radius=14,
@@ -826,7 +1137,7 @@ class SettingsView(ctk.CTkFrame):
         providers.sort(key=lambda p: order_map.get(p.platform_meta.id, 99))
         return providers
 
-    def _build_follow_list_cards(self, p: ThemePalette) -> None:
+    def _build_follow_list_cards(self, p: ThemePalette) -> Iterator[None]:
         for child in self.follows_grid.winfo_children():
             child.destroy()
         self._follow_cards.clear()
@@ -888,6 +1199,7 @@ class SettingsView(ctk.CTkFrame):
             open_btn.pack(side="right")
             apply_hover_border(open_btn, self.theme_manager)
 
+            yield
             entry_row = ctk.CTkFrame(card, fg_color="transparent")
             entry_row.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 10))
             entry_row.grid_columnconfigure(0, weight=1)
@@ -1026,6 +1338,7 @@ class SettingsView(ctk.CTkFrame):
                 "clear_btn": clear_btn,
                 "hint_lbl": hint_lbl,
             }
+            yield
 
     def _add_channels_from_card(self, platform_id: str) -> None:
         refs = self._follow_cards.get(platform_id)
@@ -1099,8 +1412,19 @@ class SettingsView(ctk.CTkFrame):
         self.app.db.clear_platform_channels(user.id, platform_id)
         self.app.db.checkpoint()
         self.app.reload_channels_from_db()
+        prune_fn = getattr(self.app, "prune_muted_channels", None)
+        if callable(prune_fn):
+            prune_fn(platform_id)
         self._refresh_follow_cards(force=True)
         self.app.toast.show(f"{display_name} bağlantısı kaldırıldı ve liste temizlendi.", kind="info")
+
+    def _open_connect_guide(self) -> None:
+        openers = {"kick": self._open_kick_session_dialog, "twitch": self._open_twitch_session_dialog}
+        ConnectGuideDialog(
+            self.app,
+            self.theme_manager,
+            on_connect=lambda pid: openers[pid](self.app.registry.get(pid)),
+        )
 
     def _open_kick_session_dialog(self, provider: BasePlatformProvider) -> None:
         user = self.app.current_user
@@ -1299,14 +1623,22 @@ class SettingsView(ctk.CTkFrame):
             has_twitch_sess,
             tuple(sorted(counts.items())),
         )
-        if not force and sig == self._last_follows_sig:
+        prev_sig = self._last_follows_sig
+        if not force and sig == prev_sig:
             return
         self._last_follows_sig = sig
+        counts_only = not force and prev_sig is not None and prev_sig[:-1] == sig[:-1]
 
+        if not counts_only and hasattr(self, "guide_btn"):
+            self.guide_btn.configure(
+                text=self._t("guide.btn"),
+                fg_color=p.surface_alt,
+                hover_color=p.card_hover,
+                text_color=p.text_primary,
+            )
+            refresh_hover_border(self.guide_btn, p)
         for pid, refs in self._follow_cards.items():
             total, live = counts.get(pid, (0, 0))
-            wm_color = "#16A34A" if (pid == "kick" and p.is_light) else None
-            refs["logo_lbl"].configure(image=get_platform_wordmark(pid, height=22, color=wm_color))
             if total > 0:
                 refs["count_lbl"].configure(
                     text=f"{total} • {self._t('home.live_count', count=live)}",
@@ -1319,7 +1651,11 @@ class SettingsView(ctk.CTkFrame):
                     text_color=p.text_muted,
                 )
                 refs["clear_btn"].configure(state="disabled")
+            if counts_only:
+                continue
 
+            wm_color = "#16A34A" if (pid == "kick" and p.is_light) else None
+            refs["logo_lbl"].configure(image=get_platform_wordmark(pid, height=22, color=wm_color))
             refs["card"].configure(fg_color=p.surface, border_color=p.border)
             refs["open_btn"].configure(
                 text=self._t("common.open"),
@@ -1393,9 +1729,9 @@ class SettingsView(ctk.CTkFrame):
     # SEKME 2: Temalar (Tüm Temalar Korunur, Sade Kart + (i) İpucu)
     # ======================================================================
 
-    def _build_themes_tab(self) -> None:
-        self.themes_pane = ctk.CTkFrame(self.tab_holder, fg_color="transparent")
-        self.themes_pane.grid_columnconfigure(0, weight=1)
+    def _build_themes_tab(self) -> Iterator[None]:
+        """Temalar sekmesini kart kart kurar; her adım arayüzü bekletmeyecek kadar kısadır."""
+        self.themes_pane = self._new_pane()
 
         hdr = ctk.CTkFrame(self.themes_pane, fg_color="transparent")
         hdr.grid(row=0, column=0, sticky="w", pady=(0, 14))
@@ -1511,13 +1847,14 @@ class SettingsView(ctk.CTkFrame):
                 "active_txt": active_txt,
                 "apply_btn": apply_btn,
             }
+            yield
 
     # ======================================================================
     # SEKME 3: Bildirimler (Kick & Twitch Kanal Anahtarları)
     # ======================================================================
 
     def _build_notifications_tab(self) -> None:
-        self.notifications_pane = ctk.CTkFrame(self.tab_holder, fg_color="transparent")
+        self.notifications_pane = self._new_pane()
         self.notifications_pane.grid_columnconfigure(0, weight=1)
 
         self.notif_hdr_card = ctk.CTkFrame(self.notifications_pane, corner_radius=14, border_width=1)
@@ -1624,7 +1961,6 @@ class SettingsView(ctk.CTkFrame):
 
             list_frame = ctk.CTkFrame(card, fg_color="transparent")
             list_frame.grid(row=2, column=0, sticky="ew", padx=12, pady=(10, 14))
-            list_frame.grid_columnconfigure(0, weight=1)
 
             self._notif_col_refs[plat] = {
                 "card": card,
@@ -1692,18 +2028,16 @@ class SettingsView(ctk.CTkFrame):
         self._update_notif_column_header(platform)
 
     def _toggle_platform_notifications(self, platform: str) -> None:
-        rows = self._notif_rows.get(platform) or []
-        if not rows:
+        keys = self._notif_keys.get(platform) or []
+        if not keys:
             return
         muted = self._get_muted_notif_set()
-        all_enabled = all(r["channel_key"] not in muted for r in rows)
-        target_enabled = not all_enabled
-        for r in rows:
-            key = r["channel_key"]
-            if target_enabled:
-                muted.discard(key)
-            else:
-                muted.add(key)
+        target_enabled = any(key in muted for key in keys)
+        if target_enabled:
+            muted.difference_update(keys)
+        else:
+            muted.update(keys)
+        for r in self._notif_rows.get(platform) or ():
             sw: AnimatedToggleSwitch = r["switch"]
             sw.set(target_enabled, animate=True, notify=False)
         self._save_muted_notif_set(muted)
@@ -1713,10 +2047,10 @@ class SettingsView(ctk.CTkFrame):
         refs = self._notif_col_refs.get(platform)
         if not refs:
             return
-        rows = self._notif_rows.get(platform) or []
-        total = len(rows)
+        keys = self._notif_keys.get(platform) or []
+        total = len(keys)
         muted = self._get_muted_notif_set()
-        enabled_cnt = sum(1 for r in rows if r["channel_key"] not in muted)
+        enabled_cnt = sum(1 for key in keys if key not in muted)
         refs["count_lbl"].configure(text=self._t("settings.notifs.count", enabled=enabled_cnt, total=total))
         if total == 0:
             refs["bulk_btn"].configure(state="disabled", text=self._t("settings.notifs.no_channels"))
@@ -1735,7 +2069,7 @@ class SettingsView(ctk.CTkFrame):
 
     def _load_notif_row_avatar(
         self,
-        av_lbl: ctk.CTkLabel,
+        row: _NotifRow,
         ch: ChannelInfo,
         p: ThemePalette,
         gen: int,
@@ -1758,7 +2092,7 @@ class SettingsView(ctk.CTkFrame):
                 fg_color=p.text_primary,
             )
             if cached is not None:
-                av_lbl.configure(image=cached)
+                row.set_avatar(cached)
                 return
 
             placeholder = self._media.render_circular_avatar(
@@ -1768,18 +2102,18 @@ class SettingsView(ctk.CTkFrame):
                 bg_color=av_bg,
                 fg_color=p.text_primary,
             )
-            av_lbl.configure(image=placeholder)
+            row.set_avatar(placeholder)
             if url:
                 def _on_done(pil_img: Any, cache_key: tuple[Any, ...]) -> None:
                     if pil_img is None:
                         return
 
                     def _apply() -> None:
-                        if gen != self._notif_render_gen or not av_lbl.winfo_exists():
+                        if gen != self._notif_render_gen or not row.winfo_exists():
                             return
                         img = wrap_ctk(cache_key, pil_img, (30, 30))
                         if img is not None:
-                            av_lbl.configure(image=img)
+                            row.set_avatar(img)
 
                     self.app.call_ui(_apply)
 
@@ -1800,12 +2134,12 @@ class SettingsView(ctk.CTkFrame):
             bg_color=av_bg,
             fg_color=p.text_primary,
         )
-        av_lbl.configure(image=av_img)
+        row.set_avatar(av_img)
         if not av_final and url:
             def _on_av_ready(
                 pil_im: Any,
                 g: int = gen,
-                target: ctk.CTkLabel = av_lbl,
+                target: _NotifRow = row,
                 u: str = url,
                 ini: str = initials,
             ) -> None:
@@ -1826,7 +2160,7 @@ class SettingsView(ctk.CTkFrame):
                         cache_tag=u,
                     )
                     if img is not None:
-                        target.configure(image=img)
+                        target.set_avatar(img)
 
                 self.app.call_ui(_apply)
 
@@ -1842,13 +2176,7 @@ class SettingsView(ctk.CTkFrame):
             if empty_lbl is not None and empty_lbl.winfo_exists():
                 empty_lbl.configure(font=(FONT_FAMILY, empty_px))
             for item in self._notif_rows.get(plat, ()):
-                try:
-                    item["name_lbl"].configure(font=(FONT_FAMILY, name_px, "bold"))
-                    item["sub_lbl"].configure(font=(FONT_FAMILY, sub_px))
-                    if item["live_lbl"] is not None:
-                        item["live_lbl"].configure(font=(FONT_FAMILY, badge_px, "bold"))
-                except Exception:
-                    pass
+                item["row"].set_fonts(name_px=name_px, sub_px=sub_px, live_px=badge_px)
 
     def _rebuild_notifications_lists(
         self,
@@ -1856,10 +2184,9 @@ class SettingsView(ctk.CTkFrame):
         *,
         force: bool = False,
     ) -> None:
+        """Bildirim satırlarını kanal listesiyle eşitler; yalnızca eklenen, çıkan veya değişen satırlara dokunur."""
         if not self._notifs_built or self.notifications_pane is None or not self.winfo_exists():
             return
-
-        self._cancel_notif_chunk_job()
 
         prefs = self.app.current_prefs
         master_on = bool(prefs.notifications_enabled) if prefs is not None else True
@@ -1894,167 +2221,218 @@ class SettingsView(ctk.CTkFrame):
                 for item in self._notif_rows.get(plat, ()):
                     item["switch"].set(item["channel_key"] not in muted, animate=False, notify=False)
                 self._update_notif_column_header(plat)
+            self._schedule_notif_viewport_sync()
             return
 
+        metrics = self._notif_row_metrics()
+        if metrics != self._notif_metrics:
+            self._notif_metrics = metrics
+            for items in self._notif_rows.values():
+                for item in items:
+                    item["row"].destroy()
+                items.clear()
+        prev_sig = self._last_notif_sig
+        restyle = force or prev_sig is None or prev_sig[:2] != sig[:2]
         self._last_notif_sig = sig
-        self._notif_render_gen += 1
+        if restyle:
+            self._notif_render_gen += 1
         gen = self._notif_render_gen
 
-        empty_px = scaled_tk_font_px(self, 13, min_px=11)
-        pending_rows: list[tuple[str, int, ChannelInfo, Any]] = []
         for plat in ("kick", "twitch"):
             refs = self._notif_col_refs.get(plat)
             if not refs:
                 continue
-            list_frame = refs["list_frame"]
-            for child in list_frame.winfo_children():
-                child.destroy()
-            self._notif_rows[plat] = []
-            refs["empty_lbl"] = None
-
             plat_chs = grouped[plat]
-            if not plat_chs:
-                plat_name = "Kick" if plat == "kick" else "Twitch"
-                empty_lbl = tk.Label(
-                    list_frame,
-                    text=self._t("settings.notifs.empty", platform=plat_name),
-                    anchor="center",
-                    bg=p.card,
-                    fg=p.text_muted,
-                    font=(FONT_FAMILY, empty_px),
-                )
-                empty_lbl.grid(row=0, column=0, sticky="ew", pady=28)
-                refs["empty_lbl"] = empty_lbl
-                self._update_notif_column_header(plat)
-                continue
+            self._notif_channels[plat] = plat_chs
+            self._notif_keys[plat] = [c.key.lower() for c in plat_chs]
+            wanted = set(self._notif_keys[plat])
 
+            existing: dict[str, dict[str, Any]] = {}
+            for item in self._notif_rows.get(plat, ()):
+                if item["channel_key"] in wanted and item["row"].winfo_exists():
+                    existing[item["channel_key"]] = item
+                else:
+                    item["row"].destroy()
+
+            kept: list[dict[str, Any]] = []
             for idx, ch in enumerate(plat_chs):
-                pending_rows.append((plat, idx, ch, list_frame))
+                item = existing.get(ch.key.lower())
+                if item is None:
+                    continue
+                self._update_notif_row(item, idx, ch, p, gen, restyle=restyle)
+                item["switch"].set(item["channel_key"] not in muted, animate=False, notify=False)
+                kept.append(item)
+            self._notif_rows[plat] = kept
+            self._sync_notif_empty_label(plat, refs, is_empty=not plat_chs, palette=p)
+            self._update_notif_column_header(plat)
 
-        if not pending_rows:
+        self._sync_notif_viewport()
+
+    def _notif_row_metrics(self) -> tuple[int, int]:
+        """Satır yüksekliğini ve iki satır başı arasındaki uzaklığı ekran pikseli olarak döner."""
+        scale = max(1.0, float(get_widget_scaling_factor(self)))
+        row_h = int(round(48 * scale))
+        return row_h, row_h + int(round(5 * scale))
+
+    def _notif_visible_range(self, plat: str) -> tuple[int, int]:
+        """Kaydırma konumuna göre ekranda bulunması gereken satır aralığını döner."""
+        total = len(self._notif_channels[plat])
+        stride = self._notif_row_metrics()[1]
+        canvas = self.scroll._parent_canvas
+        list_frame = self._notif_col_refs[plat]["list_frame"]
+        top = 0.0
+        if list_frame.winfo_viewable():
+            top = canvas.canvasy(0) - (list_frame.winfo_rooty() - self.scroll.winfo_rooty())
+        bottom = max(top, 0.0) + max(600, canvas.winfo_height())
+        first = min(total, max(0, int(top // stride) - _NOTIF_ROW_MARGIN))
+        return first, min(total, int(bottom // stride) + 1 + _NOTIF_ROW_MARGIN)
+
+    def _schedule_notif_viewport_sync(self) -> None:
+        if self._notif_chunk_after_id is None:
+            self._notif_chunk_after_id = self.after(1, self._sync_notif_viewport)
+
+    def _sync_notif_viewport(self) -> None:
+        """Yalnızca görünen satırları kurar, uzakta kalanları siler; uzun listeler sekmeyi bekletmez."""
+        self._cancel_notif_chunk_job()
+        if not self._notifs_built or not self.winfo_exists():
+            return
+        pending: list[tuple[int, str, int]] = []
+        for plat, items in self._notif_rows.items():
+            first, last = self._notif_visible_range(plat)
+            kept: list[dict[str, Any]] = []
+            for item in items:
+                if first - _NOTIF_ROW_MARGIN <= item["index"] < last + _NOTIF_ROW_MARGIN:
+                    kept.append(item)
+                else:
+                    item["row"].destroy()
+            self._notif_rows[plat] = kept
+            present = {item["index"] for item in kept}
+            pending.extend((idx - first, plat, idx) for idx in range(first, last) if idx not in present)
+        if not pending:
             return
 
-        name_px = scaled_tk_font_px(self, 13, min_px=11)
-        sub_px = scaled_tk_font_px(self, 11, min_px=10)
-        badge_px = scaled_tk_font_px(self, 10, min_px=9)
-
-        def _create_chunk(offset: int) -> None:
-            self._notif_chunk_after_id = None
-            if gen != self._notif_render_gen or not self.winfo_exists():
+        # Kick ve Twitch sırayla ilerler; bir sütun diğerinin bitmesini beklemez.
+        pending.sort()
+        deadline = time.perf_counter() + 0.024
+        p = self.theme_manager.current
+        muted = self._get_muted_notif_set()
+        for done, (_order, plat, idx) in enumerate(pending, start=1):
+            ch = self._notif_channels[plat][idx]
+            item = self._create_notif_row(
+                plat, idx, ch, p, self._notif_render_gen, is_on=ch.key.lower() not in muted
+            )
+            self._notif_rows[plat].append(item)
+            if done < len(pending) and time.perf_counter() >= deadline:
+                self._schedule_notif_viewport_sync()
                 return
 
-            live_p = self.theme_manager.current
-            live_row_bg = live_p.surface_alt if live_p.id == "oled_black" else live_p.surface
-            live_muted = self._get_muted_notif_set()
-            sw_colors_by_plat: dict[str, dict[str, str]] = {}
-            accent_by_plat: dict[str, str] = {}
+    def _sync_notif_empty_label(
+        self,
+        plat: str,
+        refs: dict[str, Any],
+        *,
+        is_empty: bool,
+        palette: ThemePalette,
+    ) -> None:
+        empty_lbl = refs.get("empty_lbl")
+        scale = max(1.0, float(get_widget_scaling_factor(self)))
+        rows_h = len(self._notif_channels[plat]) * self._notif_row_metrics()[1] / scale
+        refs["list_frame"].configure(height=76 if is_empty else max(1, int(round(rows_h))))
+        if not is_empty:
+            if empty_lbl is not None:
+                empty_lbl.destroy()
+                refs["empty_lbl"] = None
+            return
+        text = self._t("settings.notifs.empty", platform="Kick" if plat == "kick" else "Twitch")
+        if empty_lbl is None:
+            empty_lbl = tk.Label(refs["list_frame"], anchor="center")
+            empty_lbl.place(relx=0.5, rely=0.5, anchor="center")
+            refs["empty_lbl"] = empty_lbl
+        empty_lbl.configure(
+            text=text,
+            bg=palette.card,
+            fg=palette.text_muted,
+            font=(FONT_FAMILY, scaled_tk_font_px(self, 13, min_px=11)),
+        )
 
-            touched_plats: set[str] = set()
-            chunk = pending_rows[offset : offset + 8]
-            for plat, idx, ch, list_frame in chunk:
-                if not list_frame.winfo_exists():
-                    continue
-                touched_plats.add(plat)
-                if plat not in sw_colors_by_plat:
-                    sw_colors_by_plat[plat] = self._notif_switch_colors(plat, live_p, live_row_bg)
-                    accent_by_plat[plat] = self._notif_platform_accent(plat, live_p)
-                sw_colors = sw_colors_by_plat[plat]
-                accent_c = accent_by_plat[plat]
+    def _notif_sub_text(self, ch: ChannelInfo) -> str:
+        return ellipsize(ch.category, 26) if (ch.is_live and ch.category) else f"@{ch.channel_slug}"
 
-                ch_key = ch.key.lower()
-                is_on = ch_key not in live_muted
+    def _update_notif_row(
+        self,
+        item: dict[str, Any],
+        idx: int,
+        ch: ChannelInfo,
+        p: ThemePalette,
+        gen: int,
+        *,
+        restyle: bool,
+    ) -> None:
+        """Var olan satırda yalnızca değişen alanları yazar."""
+        if item["index"] != idx:
+            item["row"].place_configure(y=idx * self._notif_row_metrics()[1])
+            item["index"] = idx
+        old: ChannelInfo = item["channel"]
+        item["channel"] = ch
+        self._fill_notif_row(item["row"], ch)
+        if restyle or (old.avatar_url or "") != (ch.avatar_url or ""):
+            row_bg = p.surface_alt if p.id == "oled_black" else p.surface
+            self._load_notif_row_avatar(item["row"], ch, p, gen, bg_color=row_bg)
 
-                row = tk.Frame(
-                    list_frame,
-                    bg=live_row_bg,
-                    bd=0,
-                    highlightthickness=0,
-                    height=48,
-                )
-                row.grid(row=idx, column=0, sticky="ew", pady=(0, 5))
-                row.grid_propagate(False)
-                row.grid_columnconfigure(1, weight=1)
-                row.grid_rowconfigure(0, weight=1)
+    def _fill_notif_row(self, row: _NotifRow, ch: ChannelInfo) -> None:
+        row.set_content(
+            name=ellipsize(ch.display_name or ch.channel_slug, 22),
+            sub=self._notif_sub_text(ch),
+            is_live=ch.is_live,
+            live_text=self._t("settings.notifs.live_badge"),
+        )
 
-                av_lbl = ctk.CTkLabel(row, text="", width=30, height=30, fg_color=live_row_bg)
-                av_lbl.grid(row=0, column=0, padx=(10, 10))
-                self._load_notif_row_avatar(av_lbl, ch, live_p, gen, bg_color=live_row_bg)
+    def _create_notif_row(
+        self,
+        plat: str,
+        idx: int,
+        ch: ChannelInfo,
+        p: ThemePalette,
+        gen: int,
+        *,
+        is_on: bool,
+    ) -> dict[str, Any]:
+        row_bg = p.surface_alt if p.id == "oled_black" else p.surface
+        ch_key = ch.key.lower()
+        row_h, stride = self._notif_row_metrics()
+        scale = max(1.0, float(get_widget_scaling_factor(self)))
+        row = _NotifRow(self._notif_col_refs[plat]["list_frame"], scale=scale, bg=row_bg)
+        row.set_colors(
+            bg=row_bg,
+            name=p.text_primary,
+            sub=p.text_secondary,
+            live=self._notif_platform_accent(plat, p),
+        )
+        row.set_fonts(
+            name_px=scaled_tk_font_px(self, 13, min_px=11),
+            sub_px=scaled_tk_font_px(self, 11, min_px=10),
+            live_px=scaled_tk_font_px(self, 10, min_px=9),
+        )
+        self._fill_notif_row(row, ch)
+        self._load_notif_row_avatar(row, ch, p, gen, bg_color=row_bg)
 
-                meta = tk.Frame(row, bg=live_row_bg, bd=0, highlightthickness=0)
-                meta.grid(row=0, column=1, sticky="ew", pady=5)
-
-                name_row = tk.Frame(meta, bg=live_row_bg, bd=0, highlightthickness=0)
-                name_row.pack(fill="x")
-
-                name_lbl = tk.Label(
-                    name_row,
-                    text=ellipsize(ch.display_name or ch.channel_slug, 22),
-                    anchor="w",
-                    bg=live_row_bg,
-                    fg=live_p.text_primary,
-                    font=(FONT_FAMILY, name_px, "bold"),
-                )
-                name_lbl.pack(side="left")
-
-                live_lbl: tk.Label | None = None
-                if ch.is_live:
-                    live_lbl = tk.Label(
-                        name_row,
-                        text=self._t("settings.notifs.live_badge"),
-                        anchor="w",
-                        bg=live_row_bg,
-                        fg=accent_c,
-                        font=(FONT_FAMILY, badge_px, "bold"),
-                    )
-                    live_lbl.pack(side="left", padx=(6, 0))
-
-                sub_txt = (
-                    ellipsize(ch.category, 26)
-                    if (ch.is_live and ch.category)
-                    else f"@{ch.channel_slug}"
-                )
-                sub_lbl = tk.Label(
-                    meta,
-                    text=sub_txt,
-                    anchor="w",
-                    bg=live_row_bg,
-                    fg=live_p.text_secondary,
-                    font=(FONT_FAMILY, sub_px),
-                )
-                sub_lbl.pack(fill="x")
-
-                sw = AnimatedToggleSwitch(
-                    row,
-                    value=is_on,
-                    width=44,
-                    height=24,
-                    **sw_colors,
-                    command=lambda val, k=ch_key, pl=plat: self._on_channel_notif_toggled(k, pl, val),
-                )
-                sw.grid(row=0, column=2, padx=(8, 12), sticky="e")
-
-                self._notif_rows[plat].append(
-                    {
-                        "channel_key": ch_key,
-                        "row": row,
-                        "av_lbl": av_lbl,
-                        "meta": meta,
-                        "name_row": name_row,
-                        "name_lbl": name_lbl,
-                        "sub_lbl": sub_lbl,
-                        "live_lbl": live_lbl,
-                        "switch": sw,
-                    }
-                )
-
-            for plat in touched_plats:
-                self._update_notif_column_header(plat)
-
-            next_offset = offset + 8
-            if next_offset < len(pending_rows):
-                self._notif_chunk_after_id = self.after(1, lambda o=next_offset: _create_chunk(o))
-
-        _create_chunk(0)
+        sw = AnimatedToggleSwitch(
+            row,
+            value=is_on,
+            width=44,
+            height=24,
+            **self._notif_switch_colors(plat, p, row_bg),
+            command=lambda val, k=ch_key, pl=plat: self._on_channel_notif_toggled(k, pl, val),
+        )
+        sw.place(relx=1.0, x=-int(round(12 * scale)), rely=0.5, anchor="e")
+        row.place(x=0, y=idx * stride, relwidth=1.0, height=row_h)
+        return {
+            "channel_key": ch_key,
+            "channel": ch,
+            "index": idx,
+            "row": row,
+            "switch": sw,
+        }
 
     # ======================================================================
     # Monitör, AI Upscale ve Oynatıcı Tercihleri
@@ -2075,6 +2453,14 @@ class SettingsView(ctk.CTkFrame):
             pass
 
     def _current_monitor_specs(self) -> tuple[str, str]:
+        if not self._is_section_built("monitor"):
+            extra = self.app.current_prefs.extra if self.app.current_prefs is not None else {}
+            res = str(extra.get("monitor_resolution") or "").strip().lower()
+            pan = str(extra.get("monitor_panel") or "").strip().lower()
+            return (
+                res if res in self._mon_res_to_lbl else "1080p",
+                pan if pan in self._mon_panel_to_lbl else "ips_va",
+            )
         res = self._mon_lbl_to_res.get(self.mon_res_menu.get(), "1080p")
         pan = self._mon_lbl_to_panel.get(self.mon_panel_menu.get(), "ips_va")
         return res, pan
@@ -2082,14 +2468,6 @@ class SettingsView(ctk.CTkFrame):
     def _rebuild_upscale_profile_cards(self) -> None:
         if not hasattr(self, "upscale_list_frame") or not self.upscale_list_frame.winfo_exists():
             return
-        for ib in self._upscale_info_buttons:
-            if ib in self._info_buttons:
-                self._info_buttons.remove(ib)
-        self._upscale_info_buttons.clear()
-        for child in self.upscale_list_frame.winfo_children():
-            child.destroy()
-        self._upscale_cards.clear()
-
         p = self.theme_manager.current
         res, pan = self._current_monitor_specs()
         options = get_upscale_options_for_monitor(res, pan)
@@ -2103,6 +2481,19 @@ class SettingsView(ctk.CTkFrame):
             ).id
 
         lang_code = self.language_manager.current_code
+        sig = (p.id, lang_code, res, pan)
+        if sig == self._upscale_sig:
+            self._refresh_upscale_card_selection_styles()
+            return
+        self._upscale_sig = sig
+        for ib in self._upscale_info_buttons:
+            if ib in self._info_buttons:
+                self._info_buttons.remove(ib)
+        self._upscale_info_buttons.clear()
+        for child in self.upscale_list_frame.winfo_children():
+            child.destroy()
+        self._upscale_cards.clear()
+
         for idx, opt in enumerate(options):
             is_sel = opt.id == self._upscale_profile_id
             idle_bg = p.surface_alt if is_sel else p.surface
@@ -2166,6 +2557,8 @@ class SettingsView(ctk.CTkFrame):
             )
             tier_badge.pack(side="left", padx=(0, 6))
             tier_text = translate_upscale_tier(opt.gpu_tier, lang_code)
+            if opt.shaders:
+                tier_text = f"{tier_text} · {opt.gpu_requirement.split(' / ')[0]}+"
             tier_lbl = ctk.CTkLabel(
                 tier_badge,
                 text=self._t("settings.monitor.gpu_prefix", tier=tier_text),
@@ -2231,6 +2624,8 @@ class SettingsView(ctk.CTkFrame):
         p = self.theme_manager.current
         for pid, refs in self._upscale_cards.items():
             is_sel = pid == self._upscale_profile_id
+            if refs["dot"].cget("text") == ("●" if is_sel else "○"):
+                continue
             try:
                 refs["card"].configure(
                     fg_color=p.surface_alt if is_sel else p.surface,
@@ -2253,12 +2648,6 @@ class SettingsView(ctk.CTkFrame):
     def _on_monitor_spec_changed(self, _value: str = "") -> None:
         res, pan = self._current_monitor_specs()
         self.mon_tuning_lbl.configure(text=describe_monitor_tuning(res, pan))
-        options = get_upscale_options_for_monitor(res, pan)
-        if self._upscale_profile_id not in {o.id for o in options}:
-            self._upscale_profile_id = next(
-                (o.id for o in options if o.recommended),
-                options[0].id,
-            )
         self._rebuild_upscale_profile_cards()
         self._persist_settings_from_controls()
 
@@ -2278,19 +2667,22 @@ class SettingsView(ctk.CTkFrame):
             return
         self._loading_prefs = True
         try:
-            if prefs.scaler in SCALERS:
-                self.scaler_menu.set(prefs.scaler)
-            self.quality_menu.configure(values=self._quality_display_values())
-            if prefs.quality in QUALITY_PRESETS:
-                self.quality_menu.set(self._quality_to_display(prefs.quality))
-            boost_val = prefs.boost if prefs.boost in BOOST_STEPS else 100
-            self.boost_seg.set(f"{boost_val}%")
-            self._style_boost_seg(self.theme_manager.current)
+            if self._is_section_built("player"):
+                if prefs.scaler in SCALERS:
+                    self.scaler_menu.set(prefs.scaler)
+                self.quality_menu.configure(values=self._quality_display_values())
+                if prefs.quality in QUALITY_PRESETS:
+                    self.quality_menu.set(self._quality_to_display(prefs.quality))
+                boost_val = prefs.boost if prefs.boost in BOOST_STEPS else 100
+                if self.boost_seg.get() != f"{boost_val}%":
+                    self.boost_seg.set(f"{boost_val}%")
+                    self._style_boost_seg(self.theme_manager.current)
 
-            res = str(prefs.extra.get("monitor_resolution") or "1080p").strip().lower()
-            pan = str(prefs.extra.get("monitor_panel") or "ips_va").strip().lower()
-            self.mon_res_menu.set(self._mon_res_to_lbl.get(res, self._mon_res_to_lbl["1080p"]))
-            self.mon_panel_menu.set(self._mon_panel_to_lbl.get(pan, self._mon_panel_to_lbl["ips_va"]))
+            if self._is_section_built("monitor"):
+                res = str(prefs.extra.get("monitor_resolution") or "1080p").strip().lower()
+                pan = str(prefs.extra.get("monitor_panel") or "ips_va").strip().lower()
+                self.mon_res_menu.set(self._mon_res_to_lbl.get(res, self._mon_res_to_lbl["1080p"]))
+                self.mon_panel_menu.set(self._mon_panel_to_lbl.get(pan, self._mon_panel_to_lbl["ips_va"]))
             res_n, pan_n = self._current_monitor_specs()
             self.mon_tuning_lbl.configure(text=describe_monitor_tuning(res_n, pan_n))
 
@@ -2320,26 +2712,29 @@ class SettingsView(ctk.CTkFrame):
         if prefs is None:
             return
 
-        prefs.scaler = self.scaler_menu.get()
-        prefs.quality = self._quality_from_display(self.quality_menu.get())
-        raw_boost = self.boost_seg.get().rstrip("%").strip()
-        try:
-            prefs.boost = int(raw_boost)
-        except ValueError:
-            prefs.boost = 100
+        # Hiç açılmamış bölümün denetimleri yoktur; kayıtlı tercihleri olduğu gibi kalır
+        if self._is_section_built("player"):
+            prefs.scaler = self.scaler_menu.get()
+            prefs.quality = self._quality_from_display(self.quality_menu.get())
+            raw_boost = self.boost_seg.get().rstrip("%").strip()
+            try:
+                prefs.boost = int(raw_boost)
+            except ValueError:
+                prefs.boost = 100
 
-        res, pan = self._current_monitor_specs()
-        resolved = resolve_upscale_profile(
-            self._upscale_profile_id,
-            shader_enabled=(self._upscale_profile_id != "off"),
-            resolution=res,
-            panel=pan,
-        )
-        self._upscale_profile_id = resolved.id
-        prefs.extra["monitor_resolution"] = res
-        prefs.extra["monitor_panel"] = pan
-        prefs.extra["upscale_profile"] = resolved.id
-        prefs.shader_enabled = resolved.id != "off"
+        if self._is_section_built("monitor"):
+            res, pan = self._current_monitor_specs()
+            resolved = resolve_upscale_profile(
+                self._upscale_profile_id,
+                shader_enabled=(self._upscale_profile_id != "off"),
+                resolution=res,
+                panel=pan,
+            )
+            self._upscale_profile_id = resolved.id
+            prefs.extra["monitor_resolution"] = res
+            prefs.extra["monitor_panel"] = pan
+            prefs.extra["upscale_profile"] = resolved.id
+            prefs.shader_enabled = resolved.id != "off"
 
         prefs.extra["auto_reconnect"] = bool(self.reconnect_var.get())
         prefs.notifications_enabled = bool(self.notif_var.get())
@@ -2372,9 +2767,9 @@ class SettingsView(ctk.CTkFrame):
     # SEKME 4: Language (Her Zaman İngilizce Başlık: "Language")
     # ======================================================================
 
-    def _build_language_tab(self) -> None:
-        self.language_pane = ctk.CTkFrame(self.tab_holder, fg_color="transparent")
-        self.language_pane.grid_columnconfigure(0, weight=1)
+    def _build_language_tab(self) -> Iterator[None]:
+        """Dil sekmesini kart kart kurar."""
+        self.language_pane = self._new_pane()
 
         hdr = ctk.CTkFrame(self.language_pane, fg_color="transparent")
         hdr.grid(row=0, column=0, sticky="w", pady=(0, 14))
@@ -2498,13 +2893,17 @@ class SettingsView(ctk.CTkFrame):
                 "check_lbl": check_lbl,
                 "active_txt": active_txt,
             }
+            if idx % 2:
+                yield
 
     def _ensure_language_tab(self) -> None:
         if self._language_built:
             return
-        self._build_language_tab()
+        self._finish_tab_job("language", self._build_language_tab)
         self._language_built = True
+        self._stale_theme_tabs.discard("language")
         self._apply_language_tab_theme(self.theme_manager.current)
+        self._relayout_new_tab()
 
     def _select_language(self, code: str) -> None:
         set_fn = getattr(self.app, "set_ui_language", None)
@@ -2520,18 +2919,32 @@ class SettingsView(ctk.CTkFrame):
     def _ensure_themes_tab(self) -> None:
         if self._themes_built:
             return
-        self._build_themes_tab()
+        self._finish_tab_job("themes", self._build_themes_tab)
         self._themes_built = True
+        self._stale_theme_tabs.discard("themes")
         self._apply_themes_tab_theme(self.theme_manager.current)
+        self._relayout_new_tab()
+
+    def _relayout_new_tab(self) -> None:
+        if self._last_layout_mode == "compact":
+            self._relayout_responsive_grids(compact=True, lw=0)
 
     def _ensure_notifications_tab(self) -> None:
         if self._notifs_built:
             return
         self._build_notifications_tab()
         self._notifs_built = True
+        self._relayout_new_tab()
         self._apply_notifs_tab_theme(self.theme_manager.current)
 
     def select_tab(self, tab_name: str) -> None:
+        transition = getattr(self.app, "transition", None)
+        if transition is None or not self.winfo_viewable():
+            self._select_tab_now(tab_name)
+            return
+        transition.fade(self.scroll, lambda: self._select_tab_now(tab_name), duration_ms=SUBTAB_FADE_MS)
+
+    def _select_tab_now(self, tab_name: str) -> None:
         if tab_name in ("theme", "themes"):
             tab_name = "themes"
         elif tab_name in ("notif", "notifs", "notifications", "bildirimler"):
@@ -2540,11 +2953,10 @@ class SettingsView(ctk.CTkFrame):
             tab_name = "language"
         else:
             tab_name = "general"
+        if tab_name != self._active_tab:
+            self.scroll._parent_canvas.yview_moveto(0.0)
         self._active_tab = tab_name
-
-        for pane in (self.general_pane, self.themes_pane, self.notifications_pane, self.language_pane):
-            if pane is not None:
-                pane.grid_forget()
+        self._sync_tab_theme(tab_name)
 
         if tab_name == "general":
             self._refresh_follow_cards()
@@ -2555,30 +2967,26 @@ class SettingsView(ctk.CTkFrame):
                 self.legacy_card.grid(row=4, column=0, sticky="ew")
             else:
                 self.legacy_card.grid_forget()
-            self.general_pane.grid(row=0, column=0, sticky="ew")
         elif tab_name == "themes":
             self._ensure_themes_tab()
-            if self.themes_pane is not None:
-                self.themes_pane.grid(row=0, column=0, sticky="ew")
         elif tab_name == "language":
             self._ensure_language_tab()
-            self._apply_language_tab_theme(self.theme_manager.current)
-            if self.language_pane is not None:
-                self.language_pane.grid(row=0, column=0, sticky="ew")
         else:
             self._ensure_notifications_tab()
             self._rebuild_notifications_lists()
-            if self.notifications_pane is not None:
-                self.notifications_pane.grid(row=0, column=0, sticky="ew")
 
+        self._show_pane(self._active_pane())
         self._style_subtabs(self.theme_manager.current)
         self.after(20, self.on_dpi_or_resize_changed)
 
     def refresh_content(self, channels: Sequence[ChannelInfo] | None = None) -> None:
-        self._refresh_follow_cards(channels)
         self._load_preferences_into_controls()
-        if self._active_tab == "notifications":
-            self._rebuild_notifications_lists(channels)
+        self.on_channels_updated(channels)
+
+    def on_channels_updated(self, channels: Sequence[ChannelInfo] | None = None) -> None:
+        """Kanal listesi veya canlılık değiştiğinde yalnızca sayaçları ve bildirim satırlarını günceller."""
+        self._refresh_follow_cards(channels)
+        self._rebuild_notifications_lists(channels)
 
     def _style_subtabs(self, palette: ThemePalette) -> None:
         mapping = [
@@ -2669,16 +3077,18 @@ class SettingsView(ctk.CTkFrame):
         # Strict rule: Language tab button & section title NEVER change from "Language"
         self.tab_language_btn.configure(text=LANGUAGE_TAB_TITLE)
 
-        self.follows_title_lbl.configure(text=self._t("settings.follows.title"))
-        self.cfg_title_1.configure(text=self._t("settings.player.title"))
-        self.lbl_quality.configure(text=self._t("settings.player.quality"))
-        self.lbl_scaler.configure(text=self._t("settings.player.scaler"))
-        self.lbl_boost.configure(text=self._t("settings.player.boost"))
-        self.lbl_monitor_hdr.configure(text=self._t("settings.monitor.title"))
-        self.lbl_mon_res.configure(text=self._t("settings.monitor.res"))
-        self.lbl_mon_panel.configure(text=self._t("settings.monitor.panel"))
-        self.lbl_upscale_hdr.configure(text=self._t("settings.monitor.upscale_hdr"))
-        self.prefs_title_lbl.configure(text=self._t("settings.prefs.title"))
+        self.follows_card.title_lbl.configure(text=self._t("settings.follows.title"))
+        self.player_cfg_card.title_lbl.configure(text=self._t("settings.player.title"))
+        self.monitor_card.title_lbl.configure(text=self._t("settings.monitor.title"))
+        self.prefs_card.title_lbl.configure(text=self._t("settings.prefs.title"))
+        if self._is_section_built("player"):
+            self.lbl_quality.configure(text=self._t("settings.player.quality"))
+            self.lbl_scaler.configure(text=self._t("settings.player.scaler"))
+            self.lbl_boost.configure(text=self._t("settings.player.boost"))
+        if self._is_section_built("monitor"):
+            self.lbl_mon_res.configure(text=self._t("settings.monitor.res"))
+            self.lbl_mon_panel.configure(text=self._t("settings.monitor.panel"))
+            self.lbl_upscale_hdr.configure(text=self._t("settings.monitor.upscale_hdr"))
         self.legacy_title_lbl.configure(text=self._t("settings.legacy.title"))
         self.import_legacy_btn.configure(text=self._t("settings.legacy.btn"))
 
@@ -2740,19 +3150,13 @@ class SettingsView(ctk.CTkFrame):
             sw_colors = self._notif_switch_colors(plat, palette, row_bg)
             accent_c = self._notif_platform_accent(plat, palette)
             for item in self._notif_rows.get(plat, ()):
-                item["row"].configure(bg=row_bg)
-                item["av_lbl"].configure(fg_color=row_bg)
-                item["meta"].configure(bg=row_bg)
-                item["name_row"].configure(bg=row_bg)
-                item["name_lbl"].configure(bg=row_bg, fg=palette.text_primary)
-                item["sub_lbl"].configure(bg=row_bg, fg=palette.text_secondary)
-                if item["live_lbl"] is not None:
-                    item["live_lbl"].configure(bg=row_bg, fg=accent_c)
+                item["row"].set_colors(
+                    bg=row_bg, name=palette.text_primary, sub=palette.text_secondary, live=accent_c
+                )
                 item["switch"].apply_colors(**sw_colors)
         self._configure_notif_fonts(palette)
 
     def apply_theme(self, palette: ThemePalette) -> None:
-        self._applied_theme_id = palette.id
         self.configure(fg_color=palette.bg)
         self.scroll.configure(
             fg_color=palette.bg,
@@ -2760,71 +3164,56 @@ class SettingsView(ctk.CTkFrame):
             scrollbar_button_hover_color=palette.text_muted,
         )
 
+        self.tab_holder.configure(bg=palette.bg)
         self.page_title_lbl.configure(text_color=palette.text_primary)
         self.subtab_bar.configure(fg_color=palette.surface, border_color=palette.border)
         self._style_subtabs(palette)
 
-        for card in (
-            self.follows_card,
-            self.player_cfg_card,
-            self.monitor_card,
-            self.prefs_card,
-            self.legacy_card,
-        ):
-            card.configure(fg_color=palette.card, border_color=palette.border)
+        # Yalnızca görünen sekme hemen boyanır; diğerleri açıldıkları anda güncellenir.
+        self._stale_theme_tabs = {"general", "themes", "notifications", "language"}
+        self._sync_tab_theme(self._active_tab)
+
+        for info_btn in list(self._info_buttons):
+            if info_btn.winfo_exists():
+                info_btn.apply_theme(palette)
+
+    def _sync_tab_theme(self, tab_name: str) -> None:
+        """Sekme gizliyken tema değiştiyse güncel paleti uygular."""
+        if tab_name not in self._stale_theme_tabs:
+            return
+        self._stale_theme_tabs.discard(tab_name)
+        palette = self.theme_manager.current
+        pane = getattr(self, f"{tab_name}_pane")
+        if pane is not None:
+            pane.configure(fg_color=palette.bg)
+        if tab_name == "themes":
+            self._apply_themes_tab_theme(palette)
+        elif tab_name == "notifications":
+            self._apply_notifs_tab_theme(palette)
+        elif tab_name == "language":
+            self._apply_language_tab_theme(palette)
+        else:
+            self._apply_general_tab_theme(palette)
+
+    def _apply_general_tab_theme(self, palette: ThemePalette) -> None:
+        for section in self._sections.values():
+            section.apply_theme(palette)
+        self.legacy_card.configure(fg_color=palette.card, border_color=palette.border)
+        self.legacy_title_lbl.configure(text_color=palette.text_primary)
 
         self._refresh_follow_cards(force=True)
+        if self._is_section_built("player"):
+            self._apply_player_section_theme(palette)
+        if self._is_section_built("monitor"):
+            for lbl in (self.lbl_mon_res, self.lbl_mon_panel, self.lbl_upscale_hdr):
+                lbl.configure(text_color=palette.text_primary)
+            for menu in (self.mon_res_menu, self.mon_panel_menu):
+                self._style_option_menu(menu, palette)
+            self._rebuild_upscale_profile_cards()
 
-        for lbl in (
-            self.follows_title_lbl,
-            self.cfg_title_1,
-            self.lbl_scaler,
-            self.lbl_quality,
-            self.lbl_boost,
-            self.lbl_monitor_hdr,
-            self.lbl_mon_res,
-            self.lbl_mon_panel,
-            self.lbl_upscale_hdr,
-            self.prefs_title_lbl,
-            self.legacy_title_lbl,
-        ):
-            lbl.configure(text_color=palette.text_primary)
-
-        for menu in (
-            self.scaler_menu,
-            self.quality_menu,
-            self.mon_res_menu,
-            self.mon_panel_menu,
-        ):
-            menu.configure(
-                fg_color=palette.surface_alt,
-                button_color=palette.border,
-                button_hover_color=palette.card_hover,
-                dropdown_fg_color=palette.card,
-                dropdown_hover_color=palette.card_hover,
-                dropdown_text_color=palette.text_primary,
-                text_color=palette.text_primary,
-            )
-
-        self.boost_seg.configure(
-            fg_color=palette.surface,
-            selected_color=palette.accent,
-            selected_hover_color=palette.accent_hover,
-            unselected_color=palette.surface,
-            unselected_hover_color=palette.card_hover,
-        )
-        self._style_boost_seg(palette)
-        self._rebuild_upscale_profile_cards()
-
-        sw_btn_color = palette.accent_fg if palette.is_light else palette.text_primary
         for row_ref in self._pref_rows:
             row_ref["lbl"].configure(text_color=palette.text_primary)
-            row_ref["sw"].configure(
-                progress_color=palette.accent,
-                button_color=sw_btn_color,
-                button_hover_color=palette.accent_hover,
-                fg_color=palette.border,
-            )
+            row_ref["sw"].apply_colors(**self._pref_switch_colors(palette))
         for div in self._pref_dividers:
             div.configure(fg_color=palette.border)
 
@@ -2836,13 +3225,28 @@ class SettingsView(ctk.CTkFrame):
         )
         refresh_hover_border(self.import_legacy_btn, palette)
 
-        if self._themes_built:
-            self._apply_themes_tab_theme(palette)
-        if self._notifs_built:
-            self._apply_notifs_tab_theme(palette)
-        if self._language_built:
-            self._apply_language_tab_theme(palette)
+    @staticmethod
+    def _style_option_menu(menu: ctk.CTkOptionMenu, palette: ThemePalette) -> None:
+        menu.configure(
+            fg_color=palette.surface_alt,
+            button_color=palette.border,
+            button_hover_color=palette.card_hover,
+            dropdown_fg_color=palette.card,
+            dropdown_hover_color=palette.card_hover,
+            dropdown_text_color=palette.text_primary,
+            text_color=palette.text_primary,
+        )
 
-        for info_btn in list(self._info_buttons):
-            if info_btn.winfo_exists():
-                info_btn.apply_theme(palette)
+    def _apply_player_section_theme(self, palette: ThemePalette) -> None:
+        for lbl in (self.lbl_scaler, self.lbl_quality, self.lbl_boost):
+            lbl.configure(text_color=palette.text_primary)
+        for menu in (self.scaler_menu, self.quality_menu):
+            self._style_option_menu(menu, palette)
+        self.boost_seg.configure(
+            fg_color=palette.surface,
+            selected_color=palette.accent,
+            selected_hover_color=palette.accent_hover,
+            unselected_color=palette.surface,
+            unselected_hover_color=palette.card_hover,
+        )
+        self._style_boost_seg(palette)
