@@ -1099,7 +1099,7 @@ class _ControlsBarMixin:
             else:
                 behind = max(0.0, self._seek_max - val)
                 if behind > LIVE_DELAY_THRESHOLD_SEC:
-                    txt, col = f"-{format_duration(behind)} gecikme", "#F59E0B"
+                    txt, col = t("player.behind_live", time=format_duration(behind)), "#F59E0B"
                 else:
                     txt, col = format_duration(max(0.0, val - self._seek_min)), "#FFFFFF"
             for bar in self._control_bars:
@@ -1218,7 +1218,7 @@ class _ControlsBarMixin:
         def _set_scaler(sc: str) -> None:
             prefs.scaler = sc
             self.app.save_user_preferences(prefs, sync_player=True)
-            self.app.toast.show(f"Ölçekleyici: {sc}", kind="info", duration_ms=1800)
+            self.app.toast.show(t("toast.scaler", name=sc), kind="info", duration_ms=1800)
 
         def _set_chat_delay_auto(val: bool) -> None:
             prefs.chat_delay_auto = bool(val)
@@ -1260,7 +1260,11 @@ class _ControlsBarMixin:
             prefs.extra["upscale_profile"] = chosen.id
             prefs.shader_enabled = chosen.id != "off"
             self.app.save_user_preferences(prefs, sync_player=True)
-            self.app.toast.show(f"Görüntü Profili: {translate_upscale_profile_name(chosen.id, chosen.name)}", kind="info", duration_ms=2000)
+            self.app.toast.show(
+                t("toast.image_profile", name=translate_upscale_profile_name(chosen.id, chosen.name)),
+                kind="info",
+                duration_ms=2000,
+            )
 
         chat_input_on = bool(extra.get("chat_input_enabled", True))
 
@@ -1307,7 +1311,7 @@ class _ControlsBarMixin:
 
     def take_screenshot(self) -> None:
         if self.player is None or self._user_stopped:
-            self.app.toast.show("Ekran görüntüsü almak için önce bir yayın başlatın.", kind="warning")
+            self.app.toast.show(t("toast.screenshot_need_stream"), kind="warning")
             return
         slug = (
             self.active_channel.channel_slug
@@ -1316,13 +1320,13 @@ class _ControlsBarMixin:
         )
         path = self.player.screenshot(slug)
         if path:
-            self.app.toast.show(f"Ekran görüntüsü kaydedildi:\n{os.path.basename(path)}", kind="success")
+            self.app.toast.show(t("toast.screenshot_saved_as", name=os.path.basename(path)), kind="success")
         else:
-            self.app.toast.show("Ekran görüntüsü kaydedilemedi.", kind="error")
+            self.app.toast.show(t("toast.screenshot_failed"), kind="error")
 
     def save_30s_clip(self) -> None:
         if self.player is None or self._user_stopped:
-            self.app.toast.show("Klip kaydetmek için aktif bir yayın oynatılıyor olmalı.", kind="warning")
+            self.app.toast.show(t("toast.clip_need_stream"), kind="warning")
             return
         slug = (
             self.active_channel.channel_slug
@@ -1330,7 +1334,7 @@ class _ControlsBarMixin:
             else (self.active_vod.vod_id[:12] if self.active_vod else "zenlive")
         )
         player = self.player
-        self.app.toast.show("Son 30 saniye klip olarak kaydediliyor...", kind="info", duration_ms=2400)
+        self.app.toast.show(t("toast.clip_saving"), kind="info", duration_ms=2400)
 
         def _worker() -> None:
             path, err = player.save_clip_30s(slug)
@@ -1338,11 +1342,11 @@ class _ControlsBarMixin:
             def _done() -> None:
                 if path:
                     self.app.toast.show(
-                        f"30 sn klip kaydedildi:\n{os.path.basename(path)}",
+                        t("toast.clip_saved_as", name=os.path.basename(path)),
                         kind="success",
                     )
                 else:
-                    self.app.toast.show(err or "Klip kaydedilemedi.", kind="error")
+                    self.app.toast.show(err or t("error.clip_failed"), kind="error")
 
             self.app.call_ui(_done)
 

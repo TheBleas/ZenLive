@@ -458,18 +458,18 @@ class SystemTrayManager:
             CMD_CH_BASE = 2000
 
             try:
-                u32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, "ZenLive'ı Aç")
+                u32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, t("tray.open"))
                 if hsub:
                     if entries:
                         for i, (lbl, _ch) in enumerate(entries):
                             u32.AppendMenuW(hsub, MF_STRING, CMD_CH_BASE + i, lbl)
                     else:
-                        u32.AppendMenuW(hsub, MF_STRING | MF_GRAYED, 0, "Şu an canlı kanal yok")
+                        u32.AppendMenuW(hsub, MF_STRING | MF_GRAYED, 0, t("tray.no_live"))
                     u32.AppendMenuW(
-                        hmenu, MF_POPUP, int(hsub), f"Canlı Kanallar ({len(entries)})"
+                        hmenu, MF_POPUP, int(hsub), t("tray.live_channels", count=len(entries))
                     )
                 u32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
-                u32.AppendMenuW(hmenu, MF_STRING, CMD_QUIT, "Tamamen Çık")
+                u32.AppendMenuW(hmenu, MF_STRING, CMD_QUIT, t("tray.quit_app"))
                 u32.SetMenuDefaultItem(hmenu, CMD_OPEN, False)
 
                 pt = POINT()

@@ -22,6 +22,7 @@ from core.config import (
     resolve_upscale_profile,
     setup_libmpv,
 )
+from core.i18n import t
 
 setup_libmpv()
 _log = logging.getLogger(__name__)
@@ -268,7 +269,7 @@ class ZenLivePlayer:
     ) -> None:
         if mpv is None:
             raise RuntimeError(
-                f"python-mpv veya libmpv yüklenemedi: {_MPV_IMPORT_ERROR}"
+                t("error.libmpv_load", error=_MPV_IMPORT_ERROR)
             )
 
         self.wid = wid
@@ -389,7 +390,7 @@ class ZenLivePlayer:
                 _log.warning("mpv '%s' profili başlatılamadı: %s", profile_name, exc)
 
         if self._mpv is None:
-            raise RuntimeError(f"mpv video çıkışı başlatılamadı: {last_exc}")
+            raise RuntimeError(t("error.mpv_output", error=last_exc))
         self._attach_observers()
 
     @property
@@ -1100,10 +1101,10 @@ class ZenLivePlayer:
     def save_clip_30s(self, channel: str) -> tuple[str | None, str | None]:
         """Demuxer önbelleğinin son <=30 saniyesini yeniden kodlamadan .mp4 olarak kaydeder."""
         if self._terminated:
-            return None, "Oynatıcı kapalı."
+            return None, t("error.player_closed")
         with self._clip_lock:
             if self._clip_active:
-                return None, "Klip zaten kaydediliyor."
+                return None, t("error.clip_busy")
             self._clip_active = True
 
         safe_name = _SAFE_NAME_RE.sub("_", channel or "vod")
@@ -1112,7 +1113,7 @@ class ZenLivePlayer:
         try:
             clip_range = self._compute_clip_range()
             if clip_range is None:
-                return None, "Önbellek boş."
+                return None, t("error.clip_empty")
             folder = get_pictures_dir()
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, filename)
@@ -1132,7 +1133,7 @@ class ZenLivePlayer:
                         os.remove(path)
                 except OSError as rm_exc:
                     _log.debug("Boş klip dosyası silinemedi (%s): %s", path, rm_exc)
-                return None, "Klip kaydedilemedi."
+                return None, t("error.clip_failed")
             return path, None
         except Exception as exc:
             self._emit_log(f"klip hata: {exc!r}")

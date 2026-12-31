@@ -1017,7 +1017,7 @@ def test_twitch_session_follow_sync_and_import_parser(db) -> None:
     with pytest.raises(ProviderApiError) as int_exc:
         prov.get_followed_channels_with_session("good-tok", raise_on_error=True)
     assert "Client-Integrity" in str(int_exc.value)
-    assert "Takip Listesini Aktar" in str(int_exc.value)
+    assert t("settings.follows.import") in str(int_exc.value)
 
     # Resmi oauth2/validate + Helix yolu geçerli client_id/user_id dönerse öncelikli kullanılmalı
     helix_calls: list[str] = []

@@ -523,7 +523,7 @@ class ZenLiveApp(ctk.CTk):
                     lambda c=imported_cnt: None
                     if self._closing
                     else self.toast.show(
-                        f"kanallar.json içindeki {c} Kick kanalı otomatik olarak aktarıldı.",
+                        t("toast.legacy_imported", count=c),
                         kind="info",
                         duration_ms=4200,
                     ),
@@ -1121,11 +1121,11 @@ class ZenLiveApp(ctk.CTk):
         def _handle_submit(platform_id: str, raw_input: str) -> tuple[bool, str]:
             user = self.current_user
             if user is None:
-                return False, "Aktif çalışma alanı bulunamadı."
+                return False, t("error.no_workspace")
             provider = self.registry.get(platform_id)
             slug = provider.normalize_channel(raw_input) if provider else raw_input.strip().lower()
             if not slug or len(slug) < 2:
-                return False, "Geçerli bir kanal kullanıcı adı veya bağlantısı girin."
+                return False, t("error.channel_invalid")
 
             added = self.db.add_manual_channel(
                 user_id=user.id,
@@ -1223,7 +1223,7 @@ class ZenLiveApp(ctk.CTk):
             self.prune_muted_channels("kick")
         self.trigger_refresh(sync_follows=True)
         self.toast.show(
-            f"Kick: {len(entries)} güncel kanal içe aktarıldı, canlı yayınlar taranıyor.",
+            t("toast.imported", count=len(entries), platform="Kick"),
             kind="success",
             duration_ms=4200,
         )
@@ -1323,7 +1323,7 @@ class ZenLiveApp(ctk.CTk):
             self.prune_muted_channels("twitch")
         self.trigger_refresh(sync_follows=True)
         self.toast.show(
-            f"Twitch: {len(entries)} güncel kanal içe aktarıldı, canlı yayınlar taranıyor.",
+            t("toast.imported", count=len(entries), platform="Twitch"),
             kind="success",
             duration_ms=4200,
         )
@@ -1335,13 +1335,13 @@ class ZenLiveApp(ctk.CTk):
     ) -> None:
         if is_public_release():
             self.toast.show(
-                "Bu sürümde geliştirici OAuth yapılandırması devre dışıdır.",
+                t("toast.oauth_disabled"),
                 kind="info",
             )
             return
 
         def _after_saved() -> None:
-            self.toast.show(".env OAuth ayarları kaydedildi ve etkinleştirildi.", kind="success")
+            self.toast.show(t("toast.oauth_saved"), kind="success")
             if on_saved is not None:
                 on_saved()
 
@@ -1436,7 +1436,7 @@ class ZenLiveApp(ctk.CTk):
             self._tray_hint_shown = True
             self._tray.notify(
                 APP_NAME,
-                "ZenLive sistem tepsisinde arka planda çalışmaya devam ediyor.",
+                t("tray.background_hint"),
             )
 
     def restore_from_tray(self) -> None:

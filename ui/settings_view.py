@@ -29,6 +29,7 @@ from core.i18n import (
     LANGUAGE_TAB_TITLE,
     LanguageManager,
     get_language,
+    t,
     translate_theme_description,
     translate_upscale_badge,
     translate_upscale_profile_desc,
@@ -1349,11 +1350,11 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             return
         raw = refs["entry"].get().strip()
         if not raw:
-            self.app.toast.show("Lütfen eklenecek kanal adını veya bağlantısını girin.", kind="warning")
+            self.app.toast.show(t("error.channel_add_empty"), kind="warning")
             return
         if looks_like_script_or_code(raw):
             self.app.toast.show(
-                "Kod/script metni kanal olarak eklenemez. Yalnızca kanal adı veya URL girin.",
+                t("error.channel_script"),
                 kind="warning",
             )
             return
@@ -1375,7 +1376,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             added_slugs.append(slug)
 
         if not added_slugs:
-            self.app.toast.show("Geçerli bir kanal kullanıcı adı veya bağlantısı girin.", kind="warning")
+            self.app.toast.show(t("error.channel_invalid"), kind="warning")
             return
 
         self.app.db.checkpoint()
@@ -1383,21 +1384,18 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
         self.app.reload_channels_from_db()
         self.app.trigger_refresh(sync_follows=False)
         if len(added_slugs) == 1:
-            self.app.toast.show(f"@{added_slugs[0]} takip listesine eklendi.", kind="success")
+            self.app.toast.show(t("toast.followed_one", slug=added_slugs[0]), kind="success")
         else:
-            self.app.toast.show(f"{len(added_slugs)} kanal takip listesine eklendi.", kind="success")
+            self.app.toast.show(t("toast.followed_many", count=len(added_slugs)), kind="success")
 
     def _confirm_clear_platform(self, platform_id: str, display_name: str) -> None:
         ConfirmDialog(
             self.app,
             theme_manager=self.theme_manager,
-            title=f"{display_name} Listesini Temizle",
-            message=(
-                f"Kayıtlı tüm {display_name} kanalları takip listenizden kaldırılacak. "
-                "Devam etmek istiyor musunuz?"
-            ),
-            confirm_text="Listeyi Temizle",
-            cancel_text="Vazgeç",
+            title=t("dialog.clear_title", platform=display_name),
+            message=t("dialog.clear_body", platform=display_name),
+            confirm_text=t("dialog.clear_confirm"),
+            cancel_text=t("dialog.cancel"),
             danger=True,
             on_confirm=lambda: self._clear_platform(platform_id, display_name),
         )
@@ -1416,7 +1414,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
         if callable(prune_fn):
             prune_fn(platform_id)
         self._refresh_follow_cards(force=True)
-        self.app.toast.show(f"{display_name} bağlantısı kaldırıldı ve liste temizlendi.", kind="info")
+        self.app.toast.show(t("toast.platform_cleared", platform=display_name), kind="info")
 
     def _open_connect_guide(self) -> None:
         openers = {"kick": self._open_kick_session_dialog, "twitch": self._open_twitch_session_dialog}
@@ -1432,7 +1430,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             return
         validate_fn = getattr(provider, "validate_session_token", None)
         if not callable(validate_fn):
-            self.app.toast.show("Kick oturum doğrulaması kullanılamıyor.", kind="error")
+            self.app.toast.show(t("session.unavailable", platform="Kick"), kind="error")
             return
 
         has_existing = bool(self.app.get_kick_session_token())
@@ -1449,7 +1447,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             else:
                 self.app.clear_kick_session_token()
             self._refresh_follow_cards(force=True)
-            self.app.toast.show("Kick oturum jetonu ve bağlı hesap kaldırıldı.", kind="info")
+            self.app.toast.show(t("session.removed", platform="Kick"), kind="info")
 
         KickSessionDialog(
             self.app,
@@ -1464,7 +1462,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
         user = self.app.current_user
         if user is None:
             return
-        self.app.toast.show("Kick takip listesi çekiliyor...", kind="info", duration_ms=2200)
+        self.app.toast.show(t("toast.fetching_follows", platform="Kick"), kind="info", duration_ms=2200)
 
         def _worker() -> None:
             count = 0
@@ -1494,13 +1492,13 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
                 self._refresh_follow_cards(force=True)
                 if err:
                     self.app.toast.show(
-                        f"Kick oturumu doğrulanamadı: {err}",
+                        t("session.verify_failed", error=err, platform="Kick"),
                         kind="warning",
                         duration_ms=4200,
                     )
                 else:
                     self.app.toast.show(
-                        f"Kick: {count} takip edilen kanal eşitlendi.",
+                        t("session.synced", count=count, platform="Kick"),
                         kind="success",
                     )
 
@@ -1514,7 +1512,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             return
         validate_fn = getattr(provider, "validate_session_token", None)
         if not callable(validate_fn):
-            self.app.toast.show("Twitch oturum doğrulaması kullanılamıyor.", kind="error")
+            self.app.toast.show(t("session.unavailable", platform="Twitch"), kind="error")
             return
 
         get_tw_fn = getattr(self.app, "get_twitch_session_token", None)
@@ -1536,7 +1534,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
                 if callable(clear_tw_fn):
                     clear_tw_fn()
             self._refresh_follow_cards(force=True)
-            self.app.toast.show("Twitch oturum jetonu ve bağlı hesap kaldırıldı.", kind="info")
+            self.app.toast.show(t("session.removed", platform="Twitch"), kind="info")
 
         TwitchSessionDialog(
             self.app,
@@ -1551,7 +1549,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
         user = self.app.current_user
         if user is None:
             return
-        self.app.toast.show("Twitch takip listesi çekiliyor...", kind="info", duration_ms=2200)
+        self.app.toast.show(t("toast.fetching_follows", platform="Twitch"), kind="info", duration_ms=2200)
 
         def _worker() -> None:
             count = 0
@@ -1581,13 +1579,13 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
                 self._refresh_follow_cards(force=True)
                 if err:
                     self.app.toast.show(
-                        f"Twitch oturumu doğrulanamadı: {err}",
+                        t("session.verify_failed", error=err, platform="Twitch"),
                         kind="warning",
                         duration_ms=4200,
                     )
                 else:
                     self.app.toast.show(
-                        f"Twitch: {count} takip edilen kanal eşitlendi.",
+                        t("session.synced", count=count, platform="Twitch"),
                         kind="success",
                     )
 

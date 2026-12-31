@@ -306,7 +306,7 @@ class _TabsMixin:
             title = (
                 str(item.get("title") or "")
                 or (vod_obj.title if vod_obj is not None else "")
-                or (ch_obj.display_name if ch_obj is not None else "Yayın")
+                or (ch_obj.display_name if ch_obj is not None else t("player.tab_fallback"))
             )
             quality = str(item.get("quality") or self._current_quality)
             if quality not in QUALITY_PRESETS:
@@ -378,7 +378,7 @@ class _TabsMixin:
         title = (
             (vod.title or f"@{vod.channel_slug}" or "VOD")
             if vod is not None
-            else (channel.display_name if channel is not None else "Yayın")
+            else (channel.display_name if channel is not None else t("player.tab_fallback"))
         )
         existing = next((t for t in self._stream_tabs if t.tab_id == tab_id), None)
         if existing is not None:
@@ -449,9 +449,9 @@ class _TabsMixin:
         if not already_open or (not tab.started and not tab.loading):
             self._start_tab_playback(tab, is_active=False, start_pos=0.0)
         msg = (
-            f"{channel.display_name} zaten bir sekmede açık."
+            t("toast.already_open", name=channel.display_name)
             if already_open
-            else f"{channel.display_name} yeni sekmede açıldı."
+            else t("toast.opened_new_tab", name=channel.display_name)
         )
         self.app.toast.show(msg, kind="info", duration_ms=2400)
 
@@ -486,9 +486,9 @@ class _TabsMixin:
             self._start_tab_playback(tab, is_active=False, start_pos=float(vod.resume_position or 0.0))
         label = ellipsize(vod.title or vod.vod_id, 34)
         msg = (
-            f"{label} zaten bir sekmede açık."
+            t("toast.already_open", name=label)
             if already_open
-            else f"{label} yeni sekmede açıldı."
+            else t("toast.opened_new_tab", name=label)
         )
         self.app.toast.show(msg, kind="info", duration_ms=2400)
 
@@ -1220,7 +1220,7 @@ class _TabsMixin:
                 badge=t("player.status.loading"),
                 dot_color="#F59E0B",
                 title=f"{ch.display_name}" + (f" • {ch.category}" if ch.category else ""),
-                meta=ellipsize(ch.stream_title, 48) if ch.stream_title else "Akış hazırlanıyor...",
+                meta=ellipsize(ch.stream_title, 48) if ch.stream_title else t("player.overlay.loading_desc"),
             )
             self._show_overlay(
                 title=t("player.overlay.loading_title", name=ch.display_name),
@@ -1248,7 +1248,7 @@ class _TabsMixin:
                 badge=t("player.status.live"),
                 dot_color="#EF4444",
                 title=" • ".join(title_parts),
-                meta=f"{format_viewers(ch.viewer_count)} izleyici" if ch.is_live else "",
+                meta=t("player.viewers", count=format_viewers(ch.viewer_count)) if ch.is_live else "",
             )
             self.app.update_window_title(channel=ch)
         else:
@@ -1317,10 +1317,7 @@ class _TabsMixin:
             return player
         except Exception as exc:
             _log.exception("Sekme libmpv oynatıcısı başlatılamadı (%s)", tab.tab_id)
-            self._player_init_error = (
-                f"libmpv başlatılamadı: {exc}. "
-                "Lütfen libmpv-2.dll dosyasının ZenLive klasöründe bulunduğunu doğrulayın."
-            )
+            self._player_init_error = t("error.libmpv_start", error=exc)
             return None
 
     def _ensure_player(self) -> ZenLivePlayer | None:
@@ -1556,8 +1553,8 @@ class _TabsMixin:
         if player is None:
             if is_active:
                 self._show_overlay(
-                    title="Video Motoru Başlatılamadı",
-                    desc=self._player_init_error or "libmpv pencere tanıtıcısı hazırlanamadı.",
+                    title=t("player.overlay.engine_failed"),
+                    desc=self._player_init_error or t("error.libmpv_window"),
                     show_retry=True,
                 )
             return
@@ -1566,8 +1563,8 @@ class _TabsMixin:
         if provider is None:
             if is_active:
                 self._show_overlay(
-                    title="Sağlayıcı Bulunamadı",
-                    desc=f"'{tab.platform}' platform sağlayıcısı kayıtlı değil.",
+                    title=t("player.overlay.provider_missing_title"),
+                    desc=t("player.overlay.provider_missing_desc", platform=tab.platform),
                     show_retry=False,
                 )
             return
@@ -1591,7 +1588,7 @@ class _TabsMixin:
                         platform=tab.platform,
                         channel_slug="",
                         quality=q_spec,
-                        error="Geçersiz yayın hedefi.",
+                        error=t("error.stream_target"),
                     )
             except Exception as exc:
                 _log.warning("Akış çözümleme hatası (%s): %s", tab.tab_id, exc)
@@ -1601,7 +1598,7 @@ class _TabsMixin:
                     channel_slug=tab.channel.channel_slug if tab.channel else "",
                     quality=q_spec,
                     is_vod=tab.is_vod,
-                    error=f"Akış çözümlenemedi: {exc}",
+                    error=t("error.stream_resolve", error=exc),
                 )
             self.app.call_ui(
                 lambda tid=tab.tab_id, rid=req_id, r=res, sp=start_pos: self._on_tab_stream_resolved_ui(
@@ -1842,10 +1839,10 @@ class _TabsMixin:
         except Exception as exc:
             _log.exception("libmpv akışı başlatma hatası (%s)", tab.tab_id)
             tab.started = False
-            tab.error_msg = f"libmpv akışı başlatırken hata oluştu: {exc}"
+            tab.error_msg = t("error.libmpv_stream", error=exc)
             if is_active:
                 self._show_overlay(
-                    title="Oynatma Başlatılamadı",
+                    title=t("player.overlay.play_failed"),
                     desc=tab.error_msg,
                     show_retry=True,
                 )
@@ -1972,9 +1969,9 @@ class _TabsMixin:
             prefs.extra["upscale_profile"] = active_opt.id
         self.app.save_user_preferences(prefs, sync_player=True)
         msg = (
-            f"Görüntü Profili: {translate_upscale_profile_name(active_opt.id, active_opt.name)}"
+            t("toast.image_profile", name=translate_upscale_profile_name(active_opt.id, active_opt.name))
             if prefs.shader_enabled
-            else "Görüntü Profili: Kapalı"
+            else t("toast.image_profile_off")
         )
         self.app.toast.show(msg, kind="info", duration_ms=2200)
 

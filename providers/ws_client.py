@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from urllib.parse import urlsplit
 
 from core.config import USER_AGENT
+from core.i18n import t
 
 _log = logging.getLogger(__name__)
 _MAX_HANDSHAKE_BYTES = 65_536
@@ -272,7 +273,7 @@ class ChatHandle:
     def send_message(self, text: str) -> tuple[bool, str]:
         """Etkin sohbet bağlantısı üzerinden mesaj gönderir."""
         if self._on_send is None:
-            return False, "Sohbet gönderimi bu bağlantı için etkin değil."
+            return False, t("error.chat_send_disabled")
         return self._on_send(text)
 
     def stop(self) -> None:

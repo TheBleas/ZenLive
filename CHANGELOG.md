@@ -4,6 +4,13 @@ All notable changes to **ZenLive** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release installers are published on [GitHub Releases](https://github.com/TheBleas/ZenLive/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- Dialogs, notifications, error messages, chat badges, and the tray menu now follow the selected language. Many of them were always shown in Turkish.
+- Messages printed by the Kick and Twitch console codes are shown in the selected language too.
+
 ## [v1.0.3] - 2026-12-31
 
 ### Added
@@ -72,6 +79,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Windows DPAPI (`CryptProtectData`) encryption for locally stored tokens and cookies in SQLite, plus five themes and ten interface languages.
 - Windows installer (`ZenLive_Setup.exe`) bundling portable `Streamlink` and `libmpv-2.dll`, SHA-256 verification (`SHA256SUMS.txt`), and GitHub Actions CI.
 
+[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.3...main
 [v1.0.3]: https://github.com/TheBleas/ZenLive/compare/v1.0.2...v1.0.3
 [v1.0.2]: https://github.com/TheBleas/ZenLive/compare/v1.0.1...v1.0.2
 [v1.0.1]: https://github.com/TheBleas/ZenLive/releases/tag/v1.0.1

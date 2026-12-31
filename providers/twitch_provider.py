@@ -24,6 +24,8 @@ from auth.oauth_server import (
     json_loads,
 )
 from auth.platform_oauth import TwitchOAuthManager
+from core.error_text import StreamUnavailableText, TokenRejectedText
+from core.i18n import t
 from core.models import (
     ChannelInfo,
     ChatEmoteItem,
@@ -1024,11 +1026,11 @@ class TwitchProvider(BasePlatformProvider):
                 }
             status, payload = self._gql_post_auth(request, tok, timeout=10.0)
             if status in (401, 403):
-                raise ProviderAuthError("Twitch auth-token geçersiz veya süresi dolmuş")
+                raise ProviderAuthError(t("error.token_invalid", platform="Twitch", token="auth-token"))
             if status == 0:
-                raise ProviderApiError("Twitch'e bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.")
+                raise ProviderApiError(t("error.twitch_unreachable"))
             if status != 200:
-                raise ProviderApiError(f"Twitch takip listesi için HTTP {status} hatası döndürdü.")
+                raise ProviderApiError(t("error.twitch_follow_http", status=status))
 
             reason = ""
             for err in payload.get("errors") or ():
@@ -1039,8 +1041,7 @@ class TwitchProvider(BasePlatformProvider):
                 code = str(ext.get("code") or "")
                 if "integrity" in msg.lower() or "integrity" in code.lower():
                     raise ProviderApiError(
-                        "Twitch güvenlik doğrulaması (Client-Integrity) takip listesi sorgusunu engelledi. "
-                        "Listenizi 'Takip Listesini Aktar' ile ekleyebilirsiniz."
+                        t("error.twitch_integrity")
                     )
                 reason = reason or msg
 
@@ -1048,15 +1049,14 @@ class TwitchProvider(BasePlatformProvider):
             viewer = data.get("user") or data.get("currentUser")
             if not isinstance(viewer, dict):
                 if reason:
-                    raise ProviderApiError(f"Twitch takip listesini vermedi ({reason[:80]}).")
-                raise ProviderAuthError("Twitch auth-token geçersiz veya süresi dolmuş")
+                    raise ProviderApiError(t("error.twitch_refused", reason=reason[:80]))
+                raise ProviderAuthError(t("error.token_invalid", platform="Twitch", token="auth-token"))
 
             follows = viewer.get("follows")
             if not isinstance(follows, dict):
                 detail = f" ({reason[:80]})" if reason else ""
                 raise ProviderApiError(
-                    f"Jetonunuz geçerli, ancak Twitch takip listesini vermedi{detail}. "
-                    "Listenizi 'Takip Listesini Aktar' ile ekleyebilirsiniz."
+                    t("error.twitch_no_list", detail=detail)
                 )
             edges = follows.get("edges") if isinstance(follows.get("edges"), list) else []
             last_cursor = ""
@@ -1107,10 +1107,12 @@ class TwitchProvider(BasePlatformProvider):
         """Twitch web auth-token değerini doğrular; (geçerli_mi, kanal_sayısı, hata) döner."""
         tok = _clean_twitch_auth_token(session_token)
         if not tok:
-            return False, 0, "Twitch auth-token boş"
+            return False, 0, t("error.token_missing", platform="Twitch", token="auth-token")
         try:
             channels = self.get_followed_channels_with_session(tok, raise_on_error=True)
             return True, len(channels), ""
+        except ProviderAuthError as exc:
+            return False, 0, TokenRejectedText(str(exc))
         except Exception as exc:
             return False, 0, str(exc)
 
@@ -1534,7 +1536,7 @@ class TwitchProvider(BasePlatformProvider):
                 platform="twitch",
                 channel_slug="",
                 quality=quality,
-                error="Uygulama kapanıyor.",
+                error=t("error.app_closing"),
             )
         slug = self.normalize_channel(channel_slug)
         if not slug:
@@ -1543,7 +1545,7 @@ class TwitchProvider(BasePlatformProvider):
                 platform="twitch",
                 channel_slug="",
                 quality=quality,
-                error="Geçersiz Twitch kanal adı.",
+                error=t("error.platform_channel_invalid", platform="Twitch"),
             )
 
         target_url = f"https://www.twitch.tv/{slug}"
@@ -1557,7 +1559,7 @@ class TwitchProvider(BasePlatformProvider):
                         platform="twitch",
                         channel_slug=slug,
                         quality=quality,
-                        error="Uygulama kapanıyor.",
+                        error=t("error.app_closing"),
                     )
                 proxy = self._live_proxies.get(slug)
                 if proxy is None:
@@ -1574,7 +1576,7 @@ class TwitchProvider(BasePlatformProvider):
                     platform="twitch",
                     channel_slug=slug,
                     quality=quality,
-                    error="Uygulama kapanıyor.",
+                    error=t("error.app_closing"),
                 )
             if url:
                 return StreamResult(
@@ -1585,7 +1587,7 @@ class TwitchProvider(BasePlatformProvider):
                     quality=quality,
                     is_vod=False,
                 )
-            if err and ("kapalı" in err or "bulunamadı" in err):
+            if isinstance(err, StreamUnavailableText):
                 return StreamResult(
                     ok=False,
                     platform="twitch",
@@ -1600,7 +1602,7 @@ class TwitchProvider(BasePlatformProvider):
                 platform="twitch",
                 channel_slug=slug,
                 quality=quality,
-                error="Uygulama kapanıyor.",
+                error=t("error.app_closing"),
             )
         direct_url, direct_err = StreamlinkProxy.get_direct_url(
             target_url,
@@ -1622,7 +1624,7 @@ class TwitchProvider(BasePlatformProvider):
             platform="twitch",
             channel_slug=slug,
             quality=quality,
-            error=direct_err or "Yayın açılamadı.",
+            error=direct_err or t("error.stream_open"),
         )
 
     def stop_stream_proxy(self, channel_slug: str | None = None) -> None:
@@ -1861,7 +1863,7 @@ class TwitchProvider(BasePlatformProvider):
                     channel_slug="",
                     quality=quality,
                     is_vod=True,
-                    error="Geçerli bir Twitch VOD bağlantısı veya kimliği girin.",
+                    error=t("error.twitch_vod_input"),
                 )
             vod_url = f"https://www.twitch.tv/videos/{vod_id}"
 
@@ -1877,7 +1879,7 @@ class TwitchProvider(BasePlatformProvider):
                 channel_slug="",
                 quality=quality,
                 is_vod=True,
-                error=err or "Twitch VOD açılamadı.",
+                error=err or t("error.twitch_vod_open"),
             )
 
         final_url = self._wrap_with_vod_proxy(direct_url, quality) if wrap_proxy else direct_url
@@ -1899,7 +1901,7 @@ class TwitchProvider(BasePlatformProvider):
                 available=False,
                 platform="twitch",
                 channel_slug="",
-                reason="Geçersiz Twitch kanal adı.",
+                reason=t("error.platform_channel_invalid", platform="Twitch"),
             )
 
         responses = self._gql_batch(
@@ -1911,7 +1913,7 @@ class TwitchProvider(BasePlatformProvider):
                 available=False,
                 platform="twitch",
                 channel_slug=slug,
-                reason="Twitch DVR bilgisi alınamadı.",
+                reason=t("error.twitch_dvr"),
             )
 
         data = responses[0].get("data") if isinstance(responses[0].get("data"), dict) else None
@@ -1922,7 +1924,7 @@ class TwitchProvider(BasePlatformProvider):
                 available=False,
                 platform="twitch",
                 channel_slug=slug,
-                reason="Kanal şu an canlı değil.",
+                reason=t("error.channel_not_live"),
             )
 
         started_at = _iso_to_epoch(stream.get("createdAt"))
@@ -1969,7 +1971,7 @@ class TwitchProvider(BasePlatformProvider):
             platform="twitch",
             channel_slug=slug,
             started_at_epoch=started_at,
-            reason="Yayıncı geçmiş yayın kaydını (VOD) kapatmış veya aktif kayıt henüz oluşmadı.",
+            reason=t("error.vod_disabled"),
         )
 
     def resolve_live_dvr_url(
@@ -1986,7 +1988,7 @@ class TwitchProvider(BasePlatformProvider):
                 quality=quality,
                 is_vod=False,
                 is_live_dvr=True,
-                error=dvr_info.reason or "Aktif Twitch DVR kaydı bulunamadı.",
+                error=dvr_info.reason or t("error.dvr_none", platform="Twitch"),
             )
 
         res = self.resolve_vod_url(
@@ -2444,15 +2446,15 @@ class TwitchProvider(BasePlatformProvider):
     ) -> tuple[bool, str]:
         """Etkin OAuth IRC bağlantısı üzerinden Twitch sohbetine mesaj gönderir."""
         if not self.can_send_chat(linked_account):
-            return False, "Sohbete yazmak için Profil > Bağlı Hesaplar'dan hesabınızı OAuth ile bağlayın."
+            return False, t("error.chat_need_oauth")
 
         clean = _sanitize_irc_value(message).strip()
         if not clean:
-            return False, "Boş mesaj gönderilemez."
+            return False, t("error.chat_empty")
         if len(clean) > 500:
-            return False, "Mesaj en fazla 500 karakter olabilir."
+            return False, t("error.chat_too_long")
         if chat_handle is None:
-            return False, "Sohbet bağlantısı henüz hazır değil."
+            return False, t("error.chat_not_ready")
         return chat_handle.send_message(clean)
 
     def connect_chat(
@@ -2517,22 +2519,22 @@ class TwitchProvider(BasePlatformProvider):
         def _send_via_irc(text: str) -> tuple[bool, str]:
             clean_text = _sanitize_irc_value(text).strip()
             if not clean_text:
-                return False, "Boş mesaj gönderilemez."
+                return False, t("error.chat_empty")
             if len(clean_text) > 500:
-                return False, "Mesaj en fazla 500 karakter olabilir."
+                return False, t("error.chat_too_long")
             if not can_write:
-                return False, "Sohbete yazmak için Ayarlar'dan Twitch oturum anahtarınızı bağlayın."
+                return False, t("error.twitch_session_missing")
             with ws_lock:
                 ws = ws_box[0]
                 is_authed = authed_box[0]
                 active_nick = nick_box[0]
                 active_uid = uid_box[0]
             if ws is None or not is_authed:
-                return False, "Twitch sohbet bağlantısı henüz hazır değil (veya oturum doğrulanamadı)."
+                return False, t("error.twitch_chat_not_ready")
             try:
                 _send_irc(ws, f"PRIVMSG #{clean_slug} :{clean_text}")
             except Exception as exc:
-                return False, f"Mesaj gönderilemedi: {str(exc)[:80]}"
+                return False, t("error.chat_send_reason", error=str(exc)[:80])
             on_message(
                 ChatMessage(
                     platform="twitch",

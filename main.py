@@ -164,11 +164,13 @@ def _report_fatal_error(exc: BaseException) -> None:
         import tkinter as tk
         from tkinter import messagebox
 
+        from core.i18n import t
+
         root = tk.Tk()
         root.withdraw()
         messagebox.showerror(
-            "ZenLive Başlatma Hatası",
-            f"Uygulama başlatılırken bir hata oluştu:\n{exc}\n\nAyrıntılar:\n{log_path}",
+            t("startup.error_title"),
+            t("startup.error_body", error=exc, path=log_path),
         )
         root.destroy()
     except Exception:

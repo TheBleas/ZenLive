@@ -183,7 +183,7 @@ class PlayerView(
         self._chat_queue_lock = threading.Lock()
         self._chat_flush_scheduled = False
         self._chat_delay_after_id: str | None = None
-        self._chat_status_text: str = "Hazır"
+        self._chat_status_text: str = t("chat.ready")
         self._chat_font_size: int = 11
         self._chat_auto_scroll: bool = True
         self._chat_msg_count: int = 0
@@ -652,9 +652,9 @@ class PlayerView(
                             )
                 else:
                     delay_txt = (
-                        f"-{format_duration(behind)} gecikme"
+                        t("player.behind_live", time=format_duration(behind))
                         if behind > LIVE_DELAY_THRESHOLD_SEC
-                        else "Duraklatıldı"
+                        else t("player.paused")
                     )
                     t_key = (delay_txt, "#F59E0B")
                     if cache.get("time") != t_key:
@@ -734,7 +734,7 @@ class PlayerView(
             if getattr(tab, "bg_paused_live", False):
                 return
             tab.started = False
-            tab.error_msg = f"Akış sonlandı ({reason})."
+            tab.error_msg = t("error.stream_ended", reason=reason)
             return
         if self._user_stopped:
             return
@@ -755,8 +755,8 @@ class PlayerView(
             )
         else:
             self._show_overlay(
-                title="Yayın Sona Erdi veya Bağlantı Kesildi",
-                desc=f"Akış sonlandı ({reason}). Yayıncı yayını kapatmış olabilir veya ağ kesintisi yaşandı.",
+                title=t("player.overlay.ended_title"),
+                desc=t("player.overlay.ended_desc", reason=reason),
                 show_retry=tab.channel is not None,
             )
 

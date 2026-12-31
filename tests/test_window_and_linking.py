@@ -10,8 +10,8 @@ import customtkinter as ctk
 import pytest
 
 from assets.logo_assets import get_menu_icon
-from core.i18n import _TRANSLATIONS, get_language, set_language
-from providers.base import ProviderApiError
+from core.i18n import _TRANSLATIONS, get_language, set_language, t
+from providers.base import ProviderApiError, ProviderAuthError
 from providers.twitch_provider import TwitchProvider
 from themes.theme_manager import ThemeManager
 from ui.app import ZenLiveApp
@@ -212,8 +212,8 @@ def test_twitch_follow_query_prefers_persisted_operation_and_reports_reason() ->
     prov._gql_post_auth = _gql(False, False)  # type: ignore[method-assign]
     with pytest.raises(ProviderApiError) as exc:
         prov.get_followed_channels_with_session("tok", raise_on_error=True)
-    assert "Takip Listesini Aktar" in str(exc.value)
-    assert "geçersiz" not in str(exc.value)
+    assert t("settings.follows.import") in str(exc.value)
+    assert not isinstance(exc.value, ProviderAuthError)
 
 
 def test_behavior_switch_type_is_shared_with_notifications() -> None:

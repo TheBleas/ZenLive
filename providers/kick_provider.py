@@ -22,6 +22,8 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from auth.oauth_server import http_request_json, json_loads
 from auth.platform_oauth import KickOAuthManager
 from core.config import NO_WINDOW, USER_AGENT
+from core.error_text import StreamUnavailableText, TokenRejectedText
+from core.i18n import t
 from core.models import (
     ChannelInfo,
     ChatEmoteItem,
@@ -803,13 +805,13 @@ class KickProvider(BasePlatformProvider):
             except Exception as exc:
                 _log.warning("Kick v2 /channels/followed request failed: %s", exc)
                 if raise_on_error:
-                    raise ProviderApiError(f"Kick followed isteği başarısız: {exc}") from exc
+                    raise ProviderApiError(t("error.kick_follow_request", error=exc)) from exc
                 return []
 
             if status in (401, 403):
                 _log.warning("Kick v2 /channels/followed returned HTTP %s", status)
                 if raise_on_error:
-                    raise ProviderAuthError("Kick session_token geçersiz veya süresi dolmuş")
+                    raise ProviderAuthError(t("error.token_invalid", platform="Kick", token="session_token"))
                 return []
             if status != 200:
                 _log.warning("Kick v2 /channels/followed failed (status=%s)", status)
@@ -954,10 +956,12 @@ class KickProvider(BasePlatformProvider):
         if tok.startswith("session_token="):
             tok = tok[len("session_token="):].strip().strip('"').strip("'")
         if not tok:
-            return False, 0, "Kick session_token boş"
+            return False, 0, t("error.token_missing", platform="Kick", token="session_token")
         try:
             channels = self.get_followed_channels_with_session(tok, raise_on_error=True)
             return True, len(channels), ""
+        except ProviderAuthError as exc:
+            return False, 0, TokenRejectedText(str(exc))
         except Exception as exc:
             return False, 0, str(exc)
 
@@ -1435,7 +1439,7 @@ class KickProvider(BasePlatformProvider):
                 platform="kick",
                 channel_slug="",
                 quality=quality,
-                error="Uygulama kapanıyor.",
+                error=t("error.app_closing"),
             )
         slug = self.normalize_channel(channel_slug)
         if not slug:
@@ -1444,7 +1448,7 @@ class KickProvider(BasePlatformProvider):
                 platform="kick",
                 channel_slug="",
                 quality=quality,
-                error="Geçersiz Kick kanal adı.",
+                error=t("error.platform_channel_invalid", platform="Kick"),
             )
 
         target_url = f"https://kick.com/{slug}"
@@ -1456,7 +1460,7 @@ class KickProvider(BasePlatformProvider):
                         platform="kick",
                         channel_slug=slug,
                         quality=quality,
-                        error="Uygulama kapanıyor.",
+                        error=t("error.app_closing"),
                     )
                 proxy = self._live_proxies.get(slug)
                 if proxy is None:
@@ -1473,7 +1477,7 @@ class KickProvider(BasePlatformProvider):
                     platform="kick",
                     channel_slug=slug,
                     quality=quality,
-                    error="Uygulama kapanıyor.",
+                    error=t("error.app_closing"),
                 )
             if url:
                 return StreamResult(
@@ -1484,7 +1488,7 @@ class KickProvider(BasePlatformProvider):
                     quality=quality,
                     is_vod=False,
                 )
-            if err and ("kapalı" in err or "bulunamadı" in err):
+            if isinstance(err, StreamUnavailableText):
                 return StreamResult(
                     ok=False,
                     platform="kick",
@@ -1499,7 +1503,7 @@ class KickProvider(BasePlatformProvider):
                 platform="kick",
                 channel_slug=slug,
                 quality=quality,
-                error="Uygulama kapanıyor.",
+                error=t("error.app_closing"),
             )
         direct_url, direct_err = StreamlinkProxy.get_direct_url(target_url, quality)
         if direct_url:
@@ -1517,7 +1521,7 @@ class KickProvider(BasePlatformProvider):
             platform="kick",
             channel_slug=slug,
             quality=quality,
-            error=direct_err or "Yayın açılamadı.",
+            error=direct_err or t("error.stream_open"),
         )
 
     def stop_stream_proxy(self, channel_slug: str | None = None) -> None:
@@ -1772,7 +1776,7 @@ class KickProvider(BasePlatformProvider):
                 channel_slug=slug,
                 quality=quality,
                 is_vod=True,
-                error="Geçerli bir Kick VOD bağlantısı veya UUID girin.",
+                error=t("error.kick_vod_input"),
             )
 
         uid = uuid_match.group(0)
@@ -1910,7 +1914,7 @@ class KickProvider(BasePlatformProvider):
                 channel_slug=slug,
                 quality=quality,
                 is_vod=True,
-                error=f"Kick VOD çözümlenemedi. Playback: {last_playback_info}. {detail[-300:]}",
+                error=t("error.kick_vod_resolve", info=last_playback_info, detail=detail[-300:]),
             )
 
         final_url = self._wrap_with_vod_proxy(resolved, quality) if wrap_proxy else resolved
@@ -1932,7 +1936,7 @@ class KickProvider(BasePlatformProvider):
                 available=False,
                 platform="kick",
                 channel_slug="",
-                reason="Geçersiz Kick kanal adı.",
+                reason=t("error.platform_channel_invalid", platform="Kick"),
             )
 
         data = self._fetch_channel_data(slug, timeout=8.0)
@@ -1942,7 +1946,7 @@ class KickProvider(BasePlatformProvider):
                 available=False,
                 platform="kick",
                 channel_slug=slug,
-                reason="Kanal şu an canlı değil.",
+                reason=t("error.channel_not_live"),
             )
 
         ls_id = ls.get("id")
@@ -2000,7 +2004,7 @@ class KickProvider(BasePlatformProvider):
                 platform="kick",
                 channel_slug=slug,
                 started_at_epoch=started_at,
-                reason="Yayıncı geçmiş yayın kaydını (VOD) kapatmış veya aktif kayıt henüz oluşmadı.",
+                reason=t("error.vod_disabled"),
             )
 
         vod_url = raw_source if has_valid_source else f"https://kick.com/{slug}/videos/{vod_uuid}"
@@ -2028,7 +2032,7 @@ class KickProvider(BasePlatformProvider):
                 quality=quality,
                 is_vod=False,
                 is_live_dvr=True,
-                error=dvr_info.reason or "Aktif Kick DVR kaydı bulunamadı.",
+                error=dvr_info.reason or t("error.dvr_none", platform="Kick"),
             )
 
         target = (dvr_info.vod_url or dvr_info.vod_id).strip()
@@ -2691,19 +2695,19 @@ class KickProvider(BasePlatformProvider):
     ) -> tuple[bool, str]:
         """Kick resmi Public API (/public/v1/chat) üzerinden sohbete mesaj gönderir."""
         if not self.can_send_chat(linked_account):
-            return False, "Sohbete yazmak için Profil > Bağlı Hesaplar'dan hesabınızı OAuth ile bağlayın."
+            return False, t("error.chat_need_oauth")
 
         clean = (message or "").replace("\r", " ").replace("\n", " ").strip()
         if not clean:
-            return False, "Boş mesaj gönderilemez."
+            return False, t("error.chat_empty")
         if len(clean) > 500:
-            return False, "Mesaj en fazla 500 karakter olabilir."
+            return False, t("error.chat_too_long")
 
         assert linked_account is not None
         token = linked_account.access_token.strip()
         broadcaster_id = self.resolve_broadcaster_user_id(channel, access_token=token)
         if broadcaster_id is None:
-            return False, "Kick yayıncı kimliği alınamadı."
+            return False, t("error.kick_broadcaster")
 
         status, resp_data, raw = http_request_json(
             "https://api.kick.com/public/v1/chat",
@@ -2719,13 +2723,13 @@ class KickProvider(BasePlatformProvider):
         if status in (200, 201, 204):
             return True, ""
         if status == 401:
-            return False, "Kick OAuth oturumunuzun süresi dolmuş. Lütfen hesabınızı yeniden bağlayın."
+            return False, t("error.kick_oauth_expired")
         if status == 403:
-            return False, "Kick sohbet yazma izni (chat:write) reddedildi."
+            return False, t("error.kick_chat_scope")
         detail = ""
         if isinstance(resp_data, dict):
             detail = str(resp_data.get("message") or resp_data.get("error") or "").strip()
-        return False, detail or (raw[:120] if raw else f"Kick mesaj gönderilemedi (HTTP {status}).")
+        return False, detail or (raw[:120] if raw else t("error.kick_send_http", status=status))
 
     def send_chat_message_with_session(
         self,
@@ -2738,18 +2742,18 @@ class KickProvider(BasePlatformProvider):
         if tok.startswith("session_token="):
             tok = tok[len("session_token="):].strip().strip('"').strip("'")
         if not tok:
-            return False, "Kick oturum anahtarı bağlı değil. Ayarlar'dan bağlayın."
+            return False, t("error.kick_session_missing")
 
         clean = (message or "").replace("\r", " ").replace("\n", " ").strip()
         if not clean:
-            return False, "Boş mesaj gönderilemez."
+            return False, t("error.chat_empty")
         if len(clean) > 500:
-            return False, "Mesaj en fazla 500 karakter olabilir."
+            return False, t("error.chat_too_long")
 
         slug = self.normalize_channel(channel.channel_slug) or channel.channel_slug.strip().lower()
         chatroom_id = self._resolve_chatroom_id(slug, channel.chatroom_id)
         if chatroom_id is None:
-            return False, "Kick sohbet odası kimliği alınamadı."
+            return False, t("error.kick_chatroom")
 
         bearer_tok = unquote(tok)
         cookie_tok = tok
@@ -2794,7 +2798,7 @@ class KickProvider(BasePlatformProvider):
                         resp_data = None
             except Exception as exc:
                 _log.debug("Kick session chat POST hatası (%s): %s", slug, exc)
-                return False, f"Mesaj gönderilemedi: {str(exc)[:80]}"
+                return False, t("error.chat_send_reason", error=str(exc)[:80])
         else:
             status, resp_data, raw = http_request_json(
                 url,
@@ -2807,13 +2811,13 @@ class KickProvider(BasePlatformProvider):
         if status in (200, 201, 204):
             return True, ""
         if status in (401, 403):
-            return False, "Kick oturum anahtarınız geçersiz veya süresi dolmuş. Ayarlar'dan güncelleyin."
+            return False, t("error.kick_session_invalid")
         if status == 429:
-            return False, "Çok hızlı mesaj gönderiyorsunuz, lütfen biraz bekleyin."
+            return False, t("error.chat_rate")
         detail = ""
         if isinstance(resp_data, dict):
             detail = str(resp_data.get("message") or resp_data.get("error") or "").strip()
-        return False, detail or (raw[:120] if raw else f"Kick mesaj gönderilemedi (HTTP {status}).")
+        return False, detail or (raw[:120] if raw else t("error.kick_send_http", status=status))
 
     def close(self) -> None:
         """Sağlayıcıya bağlı tüm canlı ve VOD proxy süreçleri ile iş parçacığı havuzunu temizler."""

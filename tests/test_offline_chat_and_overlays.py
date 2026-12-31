@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import customtkinter as ctk
 
 from auth.auth_service import AuthService
-from core.i18n import LanguageManager
+from core.i18n import LanguageManager, t
 from core.models import ChannelInfo, ChatEmoteItem, ChatNotice, ChatPoll, ChatPollOption, PlatformMeta, UserPreferences, VodInfo
 from providers.kick_provider import KickProvider, _parse_kick_emote_sets, _parse_kick_pinned_message, _parse_kick_poll
 from providers.twitch_provider import TwitchProvider, _parse_gql_poll_and_pinned, _parse_irc_announcement, _parse_twitch_gql_emotes
@@ -468,7 +468,7 @@ def test_session_token_chat_sending_helpers() -> None:
     ch = ChannelInfo(platform="kick", channel_slug="testch", display_name="Test", chatroom_id="999")
 
     ok_empty, err_empty = kp.send_chat_message_with_session(ch, "hi", "")
-    assert ok_empty is False and "oturum" in err_empty.lower()
+    assert ok_empty is False and err_empty == t("error.kick_session_missing")
 
     ok_long, err_long = kp.send_chat_message_with_session(ch, "a" * 501, "tok-1")
     assert ok_long is False and "500" in err_long
@@ -508,7 +508,7 @@ def test_session_token_chat_sending_helpers() -> None:
         post=lambda *_a, **_kw: _Resp(401, b"{}")
     )):
         ok_401, err_401 = kp.send_chat_message_with_session(ch, "test", "badtok")
-    assert ok_401 is False and "geçersiz" in err_401.lower()
+    assert ok_401 is False and err_401 == t("error.kick_session_invalid")
 
     # Twitch auth-token doğrulama testi
     tp = TwitchProvider()

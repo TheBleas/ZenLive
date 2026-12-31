@@ -749,7 +749,7 @@ class _SidebarChannelList(ctk.CTkFrame):
             self.canvas.create_text(
                 text_x,
                 cat_y,
-                text=ellipsize(ch.category or "Canlı", 19),
+                text=ellipsize(ch.category or t("sidebar.live_fallback_cat"), 19),
                 anchor="w",
                 fill=p.text_secondary,
                 font=self._fonts["cat"],
@@ -926,7 +926,7 @@ class _SidebarChannelList(ctk.CTkFrame):
         gen = self._render_gen
         av_cx = pad_x + int(round((8 + av_size * 0.5) * sc))
         text_x = pad_x + int(round((8 + av_size + 9) * sc))
-        offline_w = self._fonts["status_twitch"].measure("Çevrimdışı") if not is_kick else 0
+        offline_w = self._fonts["status_twitch"].measure(t("sidebar.offline")) if not is_kick else 0
 
         for idx in range(first_idx, last_idx):
             if idx in self._rendered_rows:
@@ -1140,7 +1140,7 @@ class _SidebarMixin:
         if user is None:
             return
         self.app.remove_channel(channel)
-        self.app.toast.show(f"@{channel.channel_slug} listeden kaldırıldı.", kind="info")
+        self.app.toast.show(t("toast.removed", slug=channel.channel_slug), kind="info")
 
     def _apply_add_btn_visual(self, progress: float) -> None:
         if not hasattr(self, "sb_add_btn") or not self.sb_add_btn.winfo_exists():
@@ -1454,10 +1454,10 @@ class _SidebarMixin:
             return
         raw = self.sb_add_entry.get().strip()
         if not raw:
-            self._set_add_drawer_error("Kanal adı veya bağlantısı girin.")
+            self._set_add_drawer_error(t("error.channel_empty"))
             return
         if looks_like_script_or_code(raw):
-            self._set_add_drawer_error("Kod yerine kanal adı veya URL girin.")
+            self._set_add_drawer_error(t("error.channel_is_code"))
             return
 
         provider = self.app.registry.get(self.platform_id)
@@ -1477,7 +1477,7 @@ class _SidebarMixin:
             added_slugs.append(slug)
 
         if not added_slugs:
-            self._set_add_drawer_error("Geçerli bir kanal kullanıcı adı girin.")
+            self._set_add_drawer_error(t("error.channel_name_invalid"))
             return
 
         self.app.db.checkpoint()
@@ -1486,9 +1486,9 @@ class _SidebarMixin:
         self.app.reload_channels_from_db()
         self.app.poller.refresh_now(sync_follows=False)
         if len(added_slugs) == 1:
-            self.app.toast.show(f"@{added_slugs[0]} takip listesine eklendi.", kind="success")
+            self.app.toast.show(t("toast.followed_one", slug=added_slugs[0]), kind="success")
         else:
-            self.app.toast.show(f"{len(added_slugs)} kanal takip listesine eklendi.", kind="success")
+            self.app.toast.show(t("toast.followed_many", count=len(added_slugs)), kind="success")
 
     def _switch_sidebar_tab(self, tab: str) -> None:
         if tab != "vods":
@@ -1503,7 +1503,7 @@ class _SidebarMixin:
         )
         if target is None:
             self.app.toast.show(
-                "Önce soldan bir kanal seçin.",
+                t("toast.select_channel"),
                 kind="warning",
             )
             return
@@ -1527,7 +1527,7 @@ class _SidebarMixin:
             self.switch_stream_tab(other.tab_id)
             return
         self.app.toast.show(
-            f"{tab.channel.display_name if tab.channel else 'Kanal'} şu an canlı yayında değil.",
+            t("toast.not_live", name=tab.channel.display_name if tab.channel else t("common.channel")),
             kind="info",
             duration_ms=2400,
         )
@@ -1572,9 +1572,9 @@ class _SidebarMixin:
             )
             self._fetch_vod_list(tab)
         self.app.toast.show(
-            f"{channel.display_name} VOD listesi zaten bir sekmede açık."
+            t("toast.vod_list_already_open", name=channel.display_name)
             if already_open
-            else f"{channel.display_name} VOD listesi yeni sekmede açıldı.",
+            else t("toast.vod_list_opened", name=channel.display_name),
             kind="info",
             duration_ms=2400,
         )
@@ -1709,7 +1709,7 @@ class _SidebarMixin:
     def _on_sidebar_refresh_click(self) -> None:
         self.start_refresh_spin(continuous=True)
         self.app.trigger_refresh(sync_follows=False)
-        self.app.toast.show("Canlı yayın durumları kontrol ediliyor...", kind="info", duration_ms=2200)
+        self.app.toast.show(t("toast.checking_live"), kind="info", duration_ms=2200)
 
     def start_refresh_spin(self, continuous: bool = False) -> None:
         self._sb_refresh_continuous = bool(continuous)

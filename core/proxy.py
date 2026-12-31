@@ -25,6 +25,8 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 from core.config import NO_WINDOW, USER_AGENT, WINGET_STREAMLINK_CMD, find_streamlink
+from core.error_text import StreamUnavailableText
+from core.i18n import t
 
 _log = logging.getLogger(__name__)
 
@@ -666,7 +668,7 @@ class StreamlinkProxy:
             clean_quality = _validate_stream_quality(quality)
             clean_extra = _validate_extra_args(extra_args)
         except ValueError:
-            return None, "Geçersiz yayın adresi veya kalite."
+            return None, t("error.stream_address")
 
         self.stop()
         with self._lock:
@@ -684,7 +686,7 @@ class StreamlinkProxy:
         try:
             proc = self._spawn_streamlink(cmd)
         except FileNotFoundError:
-            return None, f"streamlink bulunamadı.\n'{WINGET_STREAMLINK_CMD}' ile kur."
+            return None, StreamUnavailableText(t("error.streamlink_missing", cmd=WINGET_STREAMLINK_CMD))
         except Exception as exc:
             return None, str(exc)[:200]
 
@@ -717,7 +719,7 @@ class StreamlinkProxy:
                 with self._lock:
                     self._last_stderr_tail = logged_tail
             self.stop()
-            return None, "Yayın açılamadı."
+            return None, t("error.stream_open")
 
         with self._lock:
             superseded = gen != self._gen or self._stop_event.is_set()
@@ -735,8 +737,8 @@ class StreamlinkProxy:
                     self._last_stderr_tail = logged_tail
             self.stop()
             if "No playable streams" in joined or "No streams" in joined:
-                return None, "Yayın şu an kapalı."
-            return None, joined[-300:] or "Yayın açılamadı."
+                return None, StreamUnavailableText(t("error.stream_offline"))
+            return None, joined[-300:] or t("error.stream_open")
 
         try:
             server = _LiveStreamHTTPServer(self)
@@ -826,7 +828,7 @@ class StreamlinkProxy:
             clean_quality = _validate_stream_quality(quality)
             clean_extra = _validate_extra_args(extra_args)
         except ValueError:
-            return None, "Geçersiz yayın adresi veya kalite."
+            return None, t("error.stream_address")
 
         try:
             proc = run_streamlink(
@@ -834,9 +836,9 @@ class StreamlinkProxy:
                 timeout=30.0,
             )
         except FileNotFoundError:
-            return None, f"streamlink bulunamadı.\n'{WINGET_STREAMLINK_CMD}' ile kur."
+            return None, StreamUnavailableText(t("error.streamlink_missing", cmd=WINGET_STREAMLINK_CMD))
         except subprocess.TimeoutExpired:
-            return None, "Zaman aşımı, tekrar dene."
+            return None, t("error.timeout")
         except Exception as exc:
             return None, str(exc)[:200]
 
@@ -845,8 +847,8 @@ class StreamlinkProxy:
         if proc.returncode != 0 or not stream_url.startswith("http"):
             err = (proc.stderr or proc.stdout or "").strip()
             if "No playable streams" in err or "No streams" in err:
-                return None, "Yayın şu an kapalı."
-            return None, err[-300:] or "Yayın açılamadı."
+                return None, StreamUnavailableText(t("error.stream_offline"))
+            return None, err[-300:] or t("error.stream_open")
         return stream_url, None
 
     @staticmethod

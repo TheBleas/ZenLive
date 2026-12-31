@@ -108,7 +108,7 @@ class _LiveDvrMixin:
                     available=False,
                     platform=platform,
                     channel_slug=slug,
-                    reason=f"DVR bilgisi alınamadı: {exc}",
+                    reason=t("error.dvr_info", error=exc),
                 )
 
             def _apply() -> None:
@@ -284,7 +284,7 @@ class _LiveDvrMixin:
                     quality=quality,
                     is_vod=False,
                     is_live_dvr=True,
-                    error=f"DVR akışı çözümlenemedi: {exc}",
+                    error=t("error.dvr_resolve", error=exc),
                 )
             self.app.call_ui(lambda: _apply(res))
 
@@ -331,7 +331,7 @@ class _LiveDvrMixin:
             reason = dvr_info.reason if dvr_info is not None else ""
             self._fallback_to_local_buffer_start(
                 tab,
-                reason or "Bu yayın için aktif DVR kaydı mevcut değil.",
+                reason or t("error.dvr_unavailable"),
             )
             return
 
@@ -391,7 +391,7 @@ class _LiveDvrMixin:
 
         provider = self.app.registry.get(tab.platform)
         if provider is None:
-            self._fallback_to_local_buffer_start(tab, "Platform sağlayıcısı bulunamadı.")
+            self._fallback_to_local_buffer_start(tab, t("error.provider_missing"))
             return
 
         tab.req_seq += 1
@@ -401,7 +401,7 @@ class _LiveDvrMixin:
         tab_id = tab.tab_id
 
         if tab_id == self._active_tab_id:
-            self.app.toast.show("Geri sarma (DVR) yükleniyor...", kind="info", duration_ms=1800)
+            self.app.toast.show(t("toast.dvr_loading"), kind="info", duration_ms=1800)
 
         prefetch = getattr(tab, "dvr_prefetch", None)
         if prefetch is not None and prefetch["quality"] == cur_q:
@@ -420,7 +420,7 @@ class _LiveDvrMixin:
                     quality=cur_q,
                     is_vod=False,
                     is_live_dvr=True,
-                    error=f"DVR akışı çözümlenemedi: {exc}",
+                    error=t("error.dvr_resolve", error=exc),
                 )
             self.app.call_ui(
                 lambda tid=tab_id, rid=req_id, r=res, q=cur_q: self._on_dvr_resolved_ui(
@@ -470,7 +470,7 @@ class _LiveDvrMixin:
                 dvr_info.reason = result.error or dvr_info.reason
             self._fallback_to_local_buffer_start(
                 tab,
-                result.error or "Aktif yayın kaydına ulaşılamadı; yerel tamponun başına sarıldı.",
+                result.error or t("error.dvr_local_fallback"),
             )
             if is_active:
                 self._player_ui_cache.pop("seek_bounds", None)
@@ -496,7 +496,7 @@ class _LiveDvrMixin:
             self._stop_orphan_dvr_proxy(result.platform, result.url)
             self._fallback_to_local_buffer_start(
                 tab,
-                f"DVR oynatılamadı: {exc}",
+                t("error.dvr_play", error=exc),
             )
             return
 
@@ -539,7 +539,7 @@ class _LiveDvrMixin:
         ch = getattr(tab, "channel", None)
         if provider is None or ch is None:
             if tab.tab_id == self._active_tab_id:
-                self.app.toast.show("Canlı yayına dönülemedi.", kind="error", duration_ms=2600)
+                self.app.toast.show(t("toast.live_return_failed"), kind="error", duration_ms=2600)
             return
 
         tab.req_seq += 1
@@ -556,7 +556,7 @@ class _LiveDvrMixin:
 
         if tab_id == self._active_tab_id:
             self._flush_player_state_ui()
-            self.app.toast.show("Canlı uca dönülüyor...", kind="info", duration_ms=1600)
+            self.app.toast.show(t("toast.returning_live"), kind="info", duration_ms=1600)
 
         def _worker() -> None:
             try:
@@ -569,7 +569,7 @@ class _LiveDvrMixin:
                     channel_slug=slug,
                     quality=q_spec,
                     is_vod=False,
-                    error=f"Canlı akış yeniden açılamadı: {exc}",
+                    error=t("error.live_reopen", error=exc),
                 )
             self.app.call_ui(
                 lambda tid=tab_id, rid=req_id, r=res: self._on_live_restored_ui(tid, rid, r)
@@ -607,7 +607,7 @@ class _LiveDvrMixin:
         if not result.ok or not result.url:
             if is_active:
                 self.app.toast.show(
-                    result.error or "Canlı akış yeniden açılamadı; DVR modunda devam ediliyor.",
+                    result.error or t("error.live_reopen_keep_dvr"),
                     kind="warning",
                     duration_ms=3200,
                 )
@@ -631,7 +631,7 @@ class _LiveDvrMixin:
             self._stop_orphan_live_proxy(result.platform, slug)
             if is_active:
                 self.app.toast.show(
-                    f"Canlı akış başlatılamadı; DVR modunda devam ediliyor: {exc}",
+                    t("error.live_start_keep_dvr", error=exc),
                     kind="warning",
                     duration_ms=3200,
                 )
@@ -940,9 +940,9 @@ class _LiveDvrMixin:
             dot_color = "#EF4444"
         else:
             delay_txt = (
-                f"-{format_duration(behind)} gecikme"
+                t("player.behind_live", time=format_duration(behind))
                 if behind > LIVE_DELAY_THRESHOLD_SEC
-                else "Duraklatıldı"
+                else t("player.paused")
             )
             t_key = (delay_txt, "#F59E0B")
             dot_color = "#F59E0B"

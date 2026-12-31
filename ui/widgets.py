@@ -44,6 +44,7 @@ from core.display import (
     get_widget_scaling_factor,
     get_window_scaling_factor,
 )
+from core.error_text import TokenRejectedText
 from core.i18n import format_compact_number, format_relative_time, t
 from core.models import PlatformMeta
 from themes.theme_manager import ThemeManager, ThemePalette
@@ -1077,7 +1078,7 @@ class _ToastCard(tk.Toplevel):
                 live_c = self._live_brand_color(palette)
                 self.live_pill = ctk.CTkLabel(
                     self._title_row,
-                    text=" CANLI",
+                    text=f" {t('player.status.live')}",
                     height=14,
                     image=get_live_dot_icon(live_c, size=6),
                     compound="left",
@@ -1951,7 +1952,7 @@ class ToastManager:
         if win_state in ("iconic", "withdrawn") or not is_mapped:
             notif_title = (title or APP_NAME).strip() or APP_NAME
             if kind == "live" and title:
-                notif_title = f"{title} canlı yayında!"
+                notif_title = t("toast.live_title", name=title)
             notifier = self._desktop_notifier
             if notifier is not None:
                 try:
@@ -2082,8 +2083,8 @@ class ConfirmDialog(ctk.CTkToplevel):
         theme_manager: ThemeManager,
         title: str,
         message: str,
-        confirm_text: str = "Onayla",
-        cancel_text: str = "Vazgeç",
+        confirm_text: str | None = None,
+        cancel_text: str | None = None,
         danger: bool = False,
         on_confirm: Callable[[], None] | None = None,
     ) -> None:
@@ -2091,6 +2092,8 @@ class ConfirmDialog(ctk.CTkToplevel):
         self.theme_manager = theme_manager
         self._danger = danger
         self._on_confirm = on_confirm
+        confirm_text = confirm_text or t("common.confirm")
+        cancel_text = cancel_text or t("dialog.cancel")
 
         self.title(title)
         self.resizable(False, False)
@@ -2646,11 +2649,11 @@ class ManualChannelDialog(ctk.CTkToplevel):
         self._platforms = list(platforms)
         self._on_submit = on_submit
 
-        self.title("Manuel Kanal Ekle")
+        self.title(t("dialog.add_channel.title"))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
-        center_toplevel(self, master, 450, 310)
+        center_toplevel(self, master, 450, 364)
 
         p = self.theme_manager.current
         self.configure(fg_color=p.bg)
@@ -2667,7 +2670,7 @@ class ManualChannelDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Takip Listesine Kanal Ekle",
+            text=t("dialog.add_channel.heading"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
@@ -2675,7 +2678,7 @@ class ManualChannelDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Yayın Platformu",
+            text=t("dialog.add_channel.platform"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
@@ -2714,7 +2717,7 @@ class ManualChannelDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Kanal Adı veya Bağlantısı",
+            text=t("dialog.add_channel.name"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
@@ -2724,7 +2727,7 @@ class ManualChannelDialog(ctk.CTkToplevel):
             card,
             height=42,
             corner_radius=INPUT_RADIUS,
-            placeholder_text="Örn: elraenn veya https://kick.com/elraenn",
+            placeholder_text=t("dialog.add_channel.placeholder"),
             fg_color=p.input_bg,
             border_color=p.border,
             text_color=p.text_primary,
@@ -2746,7 +2749,7 @@ class ManualChannelDialog(ctk.CTkToplevel):
 
         cancel_btn = ctk.CTkButton(
             btn_row,
-            text="Vazgeç",
+            text=t("dialog.cancel"),
             width=105,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -2762,7 +2765,7 @@ class ManualChannelDialog(ctk.CTkToplevel):
 
         submit_btn = ctk.CTkButton(
             btn_row,
-            text="Kanalı Ekle",
+            text=t("dialog.add_channel.submit"),
             width=140,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -2798,14 +2801,14 @@ class ManualChannelDialog(ctk.CTkToplevel):
     def _submit(self) -> None:
         raw = self.slug_entry.get().strip()
         if not raw:
-            self.error_lbl.configure(text="Lütfen eklenecek kanalın adını veya bağlantısını yazın.")
+            self.error_lbl.configure(text=t("error.channel_add_empty"))
             return
         selected_name = self.plat_seg.get()
         platform_id = self._name_to_id.get(selected_name, selected_name.lower())
         if self._on_submit is not None:
             ok, err = self._on_submit(platform_id, raw)
             if not ok:
-                self.error_lbl.configure(text=err or "Geçerli bir kanal adı girin.")
+                self.error_lbl.configure(text=err or t("error.channel_name_invalid"))
                 return
         self.destroy()
 
@@ -2984,6 +2987,14 @@ _KICK_URL_SLUG_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SNIPPET_KEY_RE = re.compile(r"@@([a-z_.]+)@@")
+
+
+def localize_snippet(snippet: str) -> str:
+    """Konsol kodundaki @@anahtar@@ yerlerine seçili dildeki metni JS dizgesi olarak koyar."""
+    return _SNIPPET_KEY_RE.sub(lambda m: json.dumps(t(m.group(1)), ensure_ascii=False), snippet)
+
+
 _SCRIPT_MARKERS: tuple[str, ...] = (
     "document.cookie",
     "console.log",
@@ -3139,7 +3150,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
         "for(let i=0;i<30;i++){"
         "const u='/api/v2/channels/followed'+(cur?'?cursor='+encodeURIComponent(cur):'');"
         "const r=await fetch(u,{headers:h,credentials:'include'});"
-        "if(!r.ok){console.error('ZenLive: Kick oturumu doğrulanamadı ('+r.status+'). Lütfen kick.com hesabınıza giriş yapın.');return;}"
+        "if(!r.ok){console.error('ZenLive: '+@@js.kick_not_signed_in@@.replace('{status}',r.status));return;}"
         "const d=await r.json();"
         "const list=Array.isArray(d)?d:(d.channels||d.data||[]);"
         "for(const c of list){"
@@ -3149,11 +3160,11 @@ class KickFollowImportDialog(ctk.CTkToplevel):
         "cur=d.nextCursor||d.next_cursor||'';"
         "if(!cur||list.length===0)break;"
         "}"
-        "if(!out.length){console.warn('ZenLive: Takip edilen kanal bulunamadı. Lütfen kick.com hesabınıza giriş yaptığınızdan emin olun.');return;}"
+        "if(!out.length){console.warn('ZenLive: '+@@js.kick_none@@);return;}"
         "const payload=JSON.stringify({channels:out});"
         "try{if(typeof copy==='function'){copy(payload);}else{await navigator.clipboard.writeText(payload);}"
-        "console.log('ZenLive: '+out.length+' Kick kanalı panoya kopyalandı! Uygulamaya dönüp Ctrl+V yapın.');}"
-        "catch(e){console.log(payload);console.warn('ZenLive: Panoya otomatik kopyalanamadı, yukarıdaki JSON çıktısını kopyalayın.');}"
+        "console.log('ZenLive: '+@@js.list_copied@@.replace('{count}',out.length));}"
+        "catch(e){console.log(payload);console.warn('ZenLive: '+@@js.copy_failed@@);}"
         "})();"
     )
 
@@ -3168,7 +3179,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
         self._on_import = on_import
         self._next_cursor: str | None = None
 
-        self.title("Kick Takip Listesini Aktar")
+        self.title(t("import.title", platform="Kick"))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -3189,7 +3200,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Güncel Kick Takip Listesini Aktar",
+            text=t("import.heading", platform="Kick"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
@@ -3197,10 +3208,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text=(
-                "Kick resmi geliştirici API'si kişisel takip listesini dışa açmadığı için güncel takip listenizi "
-                "tarayıcınızdaki aktif Kick oturumundan aktarabilir veya kanal adlarını (örn: cavs) doğrudan yazabilirsiniz."
-            ),
+            text=t("import.kick_intro"),
             anchor="w",
             justify="left",
             wraplength=510,
@@ -3213,7 +3221,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         step1_btn = ctk.CTkButton(
             step1_row,
-            text="1. kick.com/following Aç",
+            text=t("import.open_kick"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -3228,7 +3236,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         copy_code_btn = ctk.CTkButton(
             step1_row,
-            text="2. Konsol Kodunu Kopyala (F12)",
+            text=t("import.copy_code"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -3243,7 +3251,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         self.next_page_btn = ctk.CTkButton(
             step1_row,
-            text="Sonraki Sayfayı Aç",
+            text=t("import.next_page"),
             height=40,
             width=145,
             corner_radius=BTN_RADIUS,
@@ -3258,8 +3266,10 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="3. Konsoldan kopyalanan JSON listesini (Ctrl+V) veya kanal adlarını (örn: cavs) yapıştırın",
+            text=t("import.paste_label", example="cavs"),
             anchor="w",
+            justify="left",
+            wraplength=510,
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
         ).pack(fill="x", padx=22, pady=(0, 6))
@@ -3280,7 +3290,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
         self.replace_var = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             card,
-            text="Eski Kick kanallarını temizle ve sadece bu listeyi kullan",
+            text=t("import.replace", platform="Kick"),
             variable=self.replace_var,
             fg_color=p.accent,
             hover_color=p.accent_hover,
@@ -3306,7 +3316,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         close_btn = ctk.CTkButton(
             footer,
-            text="Kapat",
+            text=t("common.close"),
             width=105,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -3322,7 +3332,7 @@ class KickFollowImportDialog(ctk.CTkToplevel):
 
         import_btn = ctk.CTkButton(
             footer,
-            text="İçe Aktar ve Canlıları Tara",
+            text=t("import.submit"),
             width=210,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -3350,12 +3360,12 @@ class KickFollowImportDialog(ctk.CTkToplevel):
     def _copy_console_snippet(self) -> None:
         try:
             self.clipboard_clear()
-            self.clipboard_append(self.CONSOLE_EXPORT_SNIPPET)
+            self.clipboard_append(localize_snippet(self.CONSOLE_EXPORT_SNIPPET))
             self.update()
         except Exception:
             pass
         self.status_lbl.configure(
-            text="Aktarım kodu kopyalandı! Tarayıcıda kick.com/following açıkken F12 → Console → yapıştır → Enter yapın.",
+            text=t("import.code_copied", site="kick.com/following"),
             text_color=self.theme_manager.current.accent,
         )
 
@@ -3369,9 +3379,9 @@ class KickFollowImportDialog(ctk.CTkToplevel):
         self._next_cursor = cursor
         p = self.theme_manager.current
         if entries:
-            msg = f"{len(entries)} Kick kanalı algılandı."
+            msg = t("import.detected", count=len(entries), platform="Kick")
             if cursor:
-                msg += " (Sonraki sayfa var; isterseniz sona ekleyebilirsiniz.)"
+                msg += t("import.more_pages")
                 self.next_page_btn.pack(side="left", padx=(8, 0))
             else:
                 self.next_page_btn.pack_forget()
@@ -3380,18 +3390,12 @@ class KickFollowImportDialog(ctk.CTkToplevel):
             self.next_page_btn.pack_forget()
             if looks_like_script_or_code(raw):
                 self.status_lbl.configure(
-                    text=(
-                        "Bu metin JavaScript aktarım kodudur! Önce kick.com'da F12 → Console'a yapıştırıp Enter'a basın; "
-                        "ardından panoya kopyalanan JSON çıktısını buraya yapıştırın."
-                    ),
+                    text=t("import.is_code_kick"),
                     text_color=p.danger,
                 )
             elif "unauthenticated" in raw.lower():
                 self.status_lbl.configure(
-                    text=(
-                        "API adresi doğrudan tarayıcıda 'Unauthenticated' döner. "
-                        "Yukarıdaki 1. ve 2. butonları kullanın veya kanal adlarını (örn: cavs) doğrudan yazın."
-                    ),
+                    text=t("import.unauthenticated"),
                     text_color=p.warning,
                 )
             else:
@@ -3402,17 +3406,11 @@ class KickFollowImportDialog(ctk.CTkToplevel):
         entries, _ = parse_kick_follow_import(raw)
         if not entries:
             if looks_like_script_or_code(raw):
-                err_msg = (
-                    "JavaScript kodu doğrudan içe aktarılamaz. Kodu kick.com'da F12 → Console'da çalıştırıp "
-                    "panoya kopyalanan JSON sonucunu yapıştırın."
-                )
+                err_msg = t("import.code_rejected_kick")
             elif "unauthenticated" in raw.lower():
-                err_msg = (
-                    "Bu çıktı oturum doğrulaması içermiyor. 1. butondan kick.com/following'i açıp "
-                    "2. butonla kodu Console'da çalıştırın veya kanal adlarını (örn: cavs) doğrudan yazın."
-                )
+                err_msg = t("import.output_unauthenticated")
             else:
-                err_msg = "Geçerli kanal bulunamadı. Listeyi yapıştırın veya kanal adlarını (örn: cavs) yazın."
+                err_msg = t("import.none_found", example="cavs")
             self.status_lbl.configure(
                 text=err_msg,
                 text_color=self.theme_manager.current.danger,
@@ -3436,9 +3434,9 @@ class KickSessionDialog(ctk.CTkToplevel):
     TOKEN_SNIPPET = (
         "(()=>{const m=document.cookie.match(/(?:^|;\\s*)session_token=([^;]+)/);"
         "const t=m?decodeURIComponent(m[1]):'';"
-        "if(!t){console.error('ZenLive: session_token bulunamadi! kick.com hesabina giris yaptiginizdan emin olun veya F12 -> Application -> Cookies -> https://kick.com -> session_token degerini kopyalayin.');return;}"
+        "if(!t){console.error('ZenLive: '+@@js.kick_token_missing@@);return;}"
         "if(typeof copy==='function'){copy(t);}else if(navigator.clipboard){navigator.clipboard.writeText(t);}"
-        "console.log('ZenLive: Kick session_token panoya kopyalandi ('+t.slice(0,8)+'...)! ZenLive penceresine donup Ctrl+V yapin.');})();"
+        "console.log('ZenLive: '+@@js.token_copied@@.replace('{start}',t.slice(0,8)));})();"
     )
 
     def __init__(
@@ -3459,7 +3457,7 @@ class KickSessionDialog(ctk.CTkToplevel):
         self._validating = False
         self._token_visible = False
 
-        self.title("Kick Otomatik Takip Oturumu")
+        self.title(t("session.title", platform="Kick"))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -3487,7 +3485,7 @@ class KickSessionDialog(ctk.CTkToplevel):
         ).pack(side="left", padx=(0, 10))
         ctk.CTkLabel(
             hdr,
-            text="Kick Otomatik Takip Oturumu",
+            text=t("session.title", platform="Kick"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
@@ -3511,10 +3509,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text=(
-                "Kick session_token değerinizi bir kez kaydettiğinizde takip listeniz "
-                "arka planda otomatik eşitlenir. Jeton yalnızca bu bilgisayarda şifrelenerek saklanır."
-            ),
+            text=t("session.intro", platform="Kick", token="session_token"),
             anchor="w",
             justify="left",
             wraplength=480,
@@ -3527,7 +3522,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         open_btn = ctk.CTkButton(
             step_row,
-            text="1. kick.com Aç",
+            text=t("session.open_site", site="kick.com"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -3542,7 +3537,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         copy_btn = ctk.CTkButton(
             step_row,
-            text="2. Oturum Kodunu Kopyala",
+            text=t("session.copy_code"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -3557,7 +3552,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="3. Oturum Jetonu (session_token)",
+            text=t("session.token_label", token="session_token"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
@@ -3572,7 +3567,7 @@ class KickSessionDialog(ctk.CTkToplevel):
             height=42,
             corner_radius=INPUT_RADIUS,
             show="•",
-            placeholder_text="Kopyaladığınız session_token değerini buraya yapıştırın",
+            placeholder_text=t("session.placeholder", token="session_token"),
             fg_color=p.input_bg,
             border_color=p.border,
             text_color=p.text_primary,
@@ -3582,7 +3577,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         self.toggle_btn = ctk.CTkButton(
             entry_row,
-            text="Göster",
+            text=t("common.show"),
             width=78,
             height=42,
             corner_radius=BTN_RADIUS,
@@ -3597,9 +3592,9 @@ class KickSessionDialog(ctk.CTkToplevel):
         apply_hover_border(self.toggle_btn, self.theme_manager)
 
         initial_hint = (
-            "Kayıtlı bir oturum jetonu mevcut. Yenilemek için yeni jeton yapıştırabilir veya oturumu kaldırabilirsiniz."
+            t("session.existing")
             if self._has_existing
-            else "1. ve 2. adımlarla jetonu alıp yukarıdaki alana yapıştırın."
+            else t("session.steps_hint")
         )
         self.status_lbl = ctk.CTkLabel(
             card,
@@ -3617,7 +3612,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         self.close_btn = ctk.CTkButton(
             footer,
-            text="Kapat",
+            text=t("common.close"),
             width=92,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -3635,7 +3630,7 @@ class KickSessionDialog(ctk.CTkToplevel):
         if self._has_existing:
             self.clear_btn = ctk.CTkButton(
                 footer,
-                text="Oturumu Kaldır",
+                text=t("session.remove"),
                 width=132,
                 height=40,
                 corner_radius=BTN_RADIUS,
@@ -3651,7 +3646,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         self.save_btn = ctk.CTkButton(
             footer,
-            text="Doğrula ve Kaydet",
+            text=t("session.submit"),
             width=176,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -3680,20 +3675,17 @@ class KickSessionDialog(ctk.CTkToplevel):
     def _toggle_visibility(self) -> None:
         self._token_visible = not self._token_visible
         self.token_entry.configure(show="" if self._token_visible else "•")
-        self.toggle_btn.configure(text="Gizle" if self._token_visible else "Göster")
+        self.toggle_btn.configure(text=t("common.hide") if self._token_visible else t("common.show"))
 
     def _copy_token_snippet(self) -> None:
         try:
             self.clipboard_clear()
-            self.clipboard_append(self.TOKEN_SNIPPET)
+            self.clipboard_append(localize_snippet(self.TOKEN_SNIPPET))
             self.update()
         except Exception:
             pass
         self.status_lbl.configure(
-            text=(
-                "Oturum kodu kopyalandı! kick.com açıkken F12 → Console → yapıştır → Enter yapın, "
-                "ardından kopyalanan jetonu yukarıdaki alana yapıştırın."
-            ),
+            text=t("session.code_copied", site="kick.com"),
             text_color=self.theme_manager.current.accent,
         )
 
@@ -3710,7 +3702,7 @@ class KickSessionDialog(ctk.CTkToplevel):
         state = "disabled" if busy else "normal"
         self.save_btn.configure(
             state=state,
-            text="Doğrulanıyor..." if busy else "Doğrula ve Kaydet",
+            text=t("session.verifying") if busy else t("session.submit"),
         )
         self.token_entry.configure(state=state)
         if self.clear_btn is not None:
@@ -3726,7 +3718,7 @@ class KickSessionDialog(ctk.CTkToplevel):
         p = self.theme_manager.current
         if not raw:
             self.status_lbl.configure(
-                text="Lütfen kick.com üzerinden kopyaladığınız session_token değerini yapıştırın.",
+                text=t("session.token_empty", site="kick.com", token="session_token"),
                 text_color=p.danger,
             )
             self.token_entry.focus_set()
@@ -3734,7 +3726,7 @@ class KickSessionDialog(ctk.CTkToplevel):
 
         self._set_busy(True)
         self.status_lbl.configure(
-            text="Kick oturumu doğrulanıyor, lütfen bekleyin...",
+            text=t("session.verifying_platform", platform="Kick"),
             text_color=p.text_secondary,
         )
 
@@ -3765,10 +3757,7 @@ class KickSessionDialog(ctk.CTkToplevel):
                 self._set_busy(False)
                 detail = f": {err}" if err else ""
                 self.status_lbl.configure(
-                    text=(
-                        f"Doğrulama başarısız{detail}. kick.com'da giriş yaptığınızdan emin olup "
-                        "oturum kodunu tekrar çalıştırın."
-                    ),
+                    text=t("session.verify_failed_kick", detail=detail),
                     text_color=self.theme_manager.current.danger,
                 )
                 self.token_entry.focus_set()
@@ -3898,7 +3887,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
     CONSOLE_EXPORT_SNIPPET = (
         "(async()=>{"
         "if(!location.pathname.includes('/directory/following')){"
-        "console.error('ZenLive: Lutfen once 1. butonla twitch.tv/directory/following/channels sayfasini acin.');return;}"
+        "console.error('ZenLive: '+@@js.twitch_open_page@@);return;}"
         "const res=new Set(['directory','videos','settings','subscriptions','inventory','drops','wallet','downloads',"
         "'turbo','jobs','p','u','popout','moderator','search','login','signup','following','friends','messages',"
         "'payments','store','prime','bits','clip','clips','schedule','about','activate','user','team','collections']);"
@@ -3924,11 +3913,11 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
         "await new Promise(r=>setTimeout(r,350));grab();"
         "idle=(seen.size===before)?idle+1:0;}"
         "const out=[...seen.values()];"
-        "if(!out.length){console.warn('ZenLive: Sayfada kanal bulunamadi. Kanallar yuklenene kadar 1-2 saniye bekleyip kodu tekrar calistirin.');return;}"
+        "if(!out.length){console.warn('ZenLive: '+@@js.twitch_none@@);return;}"
         "const payload=JSON.stringify({channels:out});"
         "try{if(typeof copy==='function'){copy(payload);}else{await navigator.clipboard.writeText(payload);}"
-        "console.log('ZenLive: '+out.length+' Twitch kanali panoya kopyalandi! Uygulamaya donup Ctrl+V yapin.');}"
-        "catch(e){console.log(payload);console.warn('ZenLive: Panoya otomatik kopyalanamadi, JSON ciktisini kopyalayin.');}"
+        "console.log('ZenLive: '+@@js.list_copied@@.replace('{count}',out.length));}"
+        "catch(e){console.log(payload);console.warn('ZenLive: '+@@js.copy_failed@@);}"
         "})();"
     )
 
@@ -3942,7 +3931,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
         self.theme_manager = theme_manager
         self._on_import = on_import
 
-        self.title("Twitch Takip Listesini Aktar")
+        self.title(t("import.title", platform="Twitch"))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -3963,7 +3952,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Güncel Twitch Takip Listesini Aktar",
+            text=t("import.heading", platform="Twitch"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
@@ -3971,11 +3960,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text=(
-                "1. butonla Twitch takip sayfanızı açıp kanallar yüklenene kadar 1-2 saniye bekleyin, "
-                "ardından F12 → Console'da 2. kodu çalıştırın (listeyi otomatik kaydırıp panoya kopyalar). "
-                "İsterseniz kanal adlarını (örn: elraenn) doğrudan da yazabilirsiniz."
-            ),
+            text=t("import.twitch_intro"),
             anchor="w",
             justify="left",
             wraplength=510,
@@ -3988,7 +3973,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         step1_btn = ctk.CTkButton(
             step1_row,
-            text="1. twitch.tv Takip Sayfasını Aç",
+            text=t("import.open_twitch"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -4003,7 +3988,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         copy_code_btn = ctk.CTkButton(
             step1_row,
-            text="2. Konsol Kodunu Kopyala (F12)",
+            text=t("import.copy_code"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -4018,8 +4003,10 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="3. Konsoldan kopyalanan JSON listesini (Ctrl+V) veya kanal adlarını (örn: elraenn) yapıştırın",
+            text=t("import.paste_label", example="elraenn"),
             anchor="w",
+            justify="left",
+            wraplength=510,
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
         ).pack(fill="x", padx=22, pady=(0, 6))
@@ -4040,7 +4027,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
         self.replace_var = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             card,
-            text="Eski Twitch kanallarını temizle ve sadece bu listeyi kullan",
+            text=t("import.replace", platform="Twitch"),
             variable=self.replace_var,
             fg_color=p.accent,
             hover_color=p.accent_hover,
@@ -4066,7 +4053,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         close_btn = ctk.CTkButton(
             footer,
-            text="Kapat",
+            text=t("common.close"),
             width=105,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -4082,7 +4069,7 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
 
         import_btn = ctk.CTkButton(
             footer,
-            text="İçe Aktar ve Canlıları Tara",
+            text=t("import.submit"),
             width=210,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -4110,12 +4097,12 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
     def _copy_console_snippet(self) -> None:
         try:
             self.clipboard_clear()
-            self.clipboard_append(self.CONSOLE_EXPORT_SNIPPET)
+            self.clipboard_append(localize_snippet(self.CONSOLE_EXPORT_SNIPPET))
             self.update()
         except Exception:
             pass
         self.status_lbl.configure(
-            text="Aktarım kodu kopyalandı! Tarayıcıda twitch.tv açıkken F12 → Console → yapıştır → Enter yapın.",
+            text=t("import.code_copied", site="twitch.tv"),
             text_color=self.theme_manager.current.accent,
         )
 
@@ -4125,15 +4112,12 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
         p = self.theme_manager.current
         if entries:
             self.status_lbl.configure(
-                text=f"{len(entries)} Twitch kanalı algılandı.",
+                text=t("import.detected", count=len(entries), platform="Twitch"),
                 text_color=p.success,
             )
         elif looks_like_script_or_code(raw):
             self.status_lbl.configure(
-                text=(
-                    "Bu metin JavaScript aktarım kodudur! Önce twitch.tv'de F12 → Console'a yapıştırıp Enter'a basın; "
-                    "ardından panoya kopyalanan JSON çıktısını buraya yapıştırın."
-                ),
+                text=t("import.is_code_twitch"),
                 text_color=p.danger,
             )
         else:
@@ -4144,12 +4128,9 @@ class TwitchFollowImportDialog(ctk.CTkToplevel):
         entries = parse_twitch_follow_import(raw)
         if not entries:
             if looks_like_script_or_code(raw):
-                err_msg = (
-                    "JavaScript kodu doğrudan içe aktarılamaz. Kodu twitch.tv'de F12 → Console'da çalıştırıp "
-                    "panoya kopyalanan JSON sonucunu yapıştırın."
-                )
+                err_msg = t("import.code_rejected_twitch")
             else:
-                err_msg = "Geçerli kanal bulunamadı. Listeyi yapıştırın veya kanal adlarını (örn: elraenn) yazın."
+                err_msg = t("import.none_found", example="elraenn")
             self.status_lbl.configure(
                 text=err_msg,
                 text_color=self.theme_manager.current.danger,
@@ -4168,9 +4149,9 @@ class TwitchSessionDialog(ctk.CTkToplevel):
     TOKEN_SNIPPET = (
         "(()=>{const m=document.cookie.match(/(?:^|;\\s*)auth-token=([^;]+)/);"
         "const t=m?decodeURIComponent(m[1]):'';"
-        "if(!t){console.error('ZenLive: auth-token bulunamadi! twitch.tv hesabiniza giris yaptiginizdan emin olun veya F12 -> Application -> Cookies -> https://www.twitch.tv -> auth-token degerini kopyalayin.');return;}"
+        "if(!t){console.error('ZenLive: '+@@js.twitch_token_missing@@);return;}"
         "if(typeof copy==='function'){copy(t);}else if(navigator.clipboard){navigator.clipboard.writeText(t);}"
-        "console.log('ZenLive: Twitch auth-token panoya kopyalandi ('+t.slice(0,8)+'...)! ZenLive penceresine donup Ctrl+V yapin.');})();"
+        "console.log('ZenLive: '+@@js.token_copied@@.replace('{start}',t.slice(0,8)));})();"
     )
 
     def __init__(
@@ -4191,7 +4172,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         self._validating = False
         self._token_visible = False
 
-        self.title("Twitch Otomatik Takip Oturumu")
+        self.title(t("session.title", platform="Twitch"))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -4219,7 +4200,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         ).pack(side="left", padx=(0, 10))
         ctk.CTkLabel(
             hdr,
-            text="Twitch Otomatik Takip Oturumu",
+            text=t("session.title", platform="Twitch"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
@@ -4243,10 +4224,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text=(
-                "Twitch auth-token değerinizi bir kez kaydettiğinizde takip listeniz "
-                "arka planda otomatik eşitlenir. Jeton yalnızca bu bilgisayarda şifrelenerek saklanır."
-            ),
+            text=t("session.intro", platform="Twitch", token="auth-token"),
             anchor="w",
             justify="left",
             wraplength=480,
@@ -4259,7 +4237,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         open_btn = ctk.CTkButton(
             step_row,
-            text="1. twitch.tv Aç",
+            text=t("session.open_site", site="twitch.tv"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -4274,7 +4252,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         copy_btn = ctk.CTkButton(
             step_row,
-            text="2. Oturum Kodunu Kopyala",
+            text=t("session.copy_code"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -4289,7 +4267,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="3. Oturum Jetonu (auth-token)",
+            text=t("session.token_label", token="auth-token"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
@@ -4304,7 +4282,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
             height=42,
             corner_radius=INPUT_RADIUS,
             show="•",
-            placeholder_text="Kopyaladığınız auth-token değerini buraya yapıştırın",
+            placeholder_text=t("session.placeholder", token="auth-token"),
             fg_color=p.input_bg,
             border_color=p.border,
             text_color=p.text_primary,
@@ -4314,7 +4292,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         self.toggle_btn = ctk.CTkButton(
             entry_row,
-            text="Göster",
+            text=t("common.show"),
             width=78,
             height=42,
             corner_radius=BTN_RADIUS,
@@ -4329,9 +4307,9 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         apply_hover_border(self.toggle_btn, self.theme_manager)
 
         initial_hint = (
-            "Kayıtlı bir Twitch oturum jetonu mevcut. Yenilemek için yeni jeton yapıştırabilir veya oturumu kaldırabilirsiniz."
+            t("session.existing")
             if self._has_existing
-            else "1. ve 2. adımlarla jetonu alıp yukarıdaki alana yapıştırın."
+            else t("session.steps_hint")
         )
         self.status_lbl = ctk.CTkLabel(
             card,
@@ -4349,7 +4327,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         self.close_btn = ctk.CTkButton(
             footer,
-            text="Kapat",
+            text=t("common.close"),
             width=92,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -4367,7 +4345,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         if self._has_existing:
             self.clear_btn = ctk.CTkButton(
                 footer,
-                text="Oturumu Kaldır",
+                text=t("session.remove"),
                 width=132,
                 height=40,
                 corner_radius=BTN_RADIUS,
@@ -4383,7 +4361,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         self.save_btn = ctk.CTkButton(
             footer,
-            text="Doğrula ve Kaydet",
+            text=t("session.submit"),
             width=176,
             height=40,
             corner_radius=BTN_RADIUS,
@@ -4412,20 +4390,17 @@ class TwitchSessionDialog(ctk.CTkToplevel):
     def _toggle_visibility(self) -> None:
         self._token_visible = not self._token_visible
         self.token_entry.configure(show="" if self._token_visible else "•")
-        self.toggle_btn.configure(text="Gizle" if self._token_visible else "Göster")
+        self.toggle_btn.configure(text=t("common.hide") if self._token_visible else t("common.show"))
 
     def _copy_token_snippet(self) -> None:
         try:
             self.clipboard_clear()
-            self.clipboard_append(self.TOKEN_SNIPPET)
+            self.clipboard_append(localize_snippet(self.TOKEN_SNIPPET))
             self.update()
         except Exception:
             pass
         self.status_lbl.configure(
-            text=(
-                "Oturum kodu kopyalandı! twitch.tv açıkken F12 → Console → yapıştır → Enter yapın, "
-                "ardından kopyalanan jetonu yukarıdaki alana yapıştırın."
-            ),
+            text=t("session.code_copied", site="twitch.tv"),
             text_color=self.theme_manager.current.accent,
         )
 
@@ -4442,7 +4417,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         state = "disabled" if busy else "normal"
         self.save_btn.configure(
             state=state,
-            text="Doğrulanıyor..." if busy else "Doğrula ve Kaydet",
+            text=t("session.verifying") if busy else t("session.submit"),
         )
         self.token_entry.configure(state=state)
         if self.clear_btn is not None:
@@ -4461,7 +4436,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         p = self.theme_manager.current
         if not raw:
             self.status_lbl.configure(
-                text="Lütfen twitch.tv üzerinden kopyaladığınız auth-token değerini yapıştırın.",
+                text=t("session.token_empty", site="twitch.tv", token="auth-token"),
                 text_color=p.danger,
             )
             self.token_entry.focus_set()
@@ -4469,7 +4444,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
         if looks_like_script_or_code(raw):
             self.status_lbl.configure(
                 text=(
-                    "Buraya kod yerine konsolun panoya kopyaladığı auth-token değerini yapıştırmalısınız."
+                    t("session.token_is_code", token="auth-token")
                 ),
                 text_color=p.danger,
             )
@@ -4478,7 +4453,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
 
         self._set_busy(True)
         self.status_lbl.configure(
-            text="Twitch oturumu doğrulanıyor, lütfen bekleyin...",
+            text=t("session.verifying_platform", platform="Twitch"),
             text_color=p.text_secondary,
         )
 
@@ -4488,7 +4463,7 @@ class TwitchSessionDialog(ctk.CTkToplevel):
             try:
                 res = self._on_validate(raw)
                 if isinstance(res, tuple) and len(res) >= 3:
-                    ok, err = bool(res[0]), str(res[2] or "")
+                    ok, err = bool(res[0]), res[2] or ""
                 elif isinstance(res, tuple) and len(res) == 2:
                     ok, err = bool(res[0]), str(res[1] or "")
                 else:
@@ -4507,13 +4482,10 @@ class TwitchSessionDialog(ctk.CTkToplevel):
                     return
                 self._set_busy(False)
                 # Yeniden giriş önerisi yalnızca jeton gerçekten reddedildiyse işe yarar
-                if err and "geçersiz" not in err:
+                if err and not isinstance(err, TokenRejectedText):
                     err_text = err
                 else:
-                    err_text = (
-                        "Twitch bu jetonu kabul etmedi. twitch.tv'de oturumunuzun açık olduğunu kontrol edin, "
-                        "oturum kodunu yeniden çalıştırıp yeni jetonu yapıştırın."
-                    )
+                    err_text = t("session.rejected_twitch")
                 self.status_lbl.configure(
                     text=err_text,
                     text_color=self.theme_manager.current.danger,
@@ -4719,7 +4691,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
         self.theme_manager = theme_manager
         self._diag = dict(diagnostics or diagnose_runtime_dependencies())
 
-        self.title("Eksik Bağımlılıklar Algılandı")
+        self.title(t("deps.title"))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -4740,7 +4712,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text="Çalışma Zamanı Bağımlılıkları",
+            text=t("deps.heading"),
             anchor="w",
             text_color=p.text_primary,
             font=ctk.CTkFont(family=FONT_FAMILY, size=17, weight="bold"),
@@ -4748,10 +4720,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             card,
-            text=(
-                "Canlı yayın ve VOD oynatımı için streamlink ve libmpv-2.dll gereklidir. "
-                "Aşağıdan tek tıkla winget komutunu kopyalayabilir veya taşınabilir klasör seçebilirsiniz."
-            ),
+            text=t("deps.intro"),
             anchor="w",
             justify="left",
             wraplength=480,
@@ -4799,7 +4768,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         self._feedback_lbl = ctk.CTkLabel(
             card,
-            text=f"Kurulum komutu: {WINGET_STREAMLINK_CMD}",
+            text=t("deps.command", cmd=WINGET_STREAMLINK_CMD),
             anchor="w",
             justify="left",
             wraplength=480,
@@ -4813,7 +4782,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         self.copy_winget_btn = ctk.CTkButton(
             btn_row,
-            text="winget Komutunu Kopyala",
+            text=t("deps.copy_cmd"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -4828,7 +4797,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         self.pick_dir_btn = ctk.CTkButton(
             btn_row,
-            text="Taşınabilir Klasör Seç...",
+            text=t("deps.pick_folder"),
             height=40,
             corner_radius=BTN_RADIUS,
             border_width=0,
@@ -4843,7 +4812,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         close_btn = ctk.CTkButton(
             btn_row,
-            text="Kapat",
+            text=t("common.close"),
             height=40,
             width=84,
             corner_radius=BTN_RADIUS,
@@ -4869,23 +4838,23 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         self._sl_lbl.configure(
             text=(
-                f"✓ streamlink: {ellipsize(str(d.get('streamlink_path') or 'Bulundu'), 54)}"
+                f"✓ streamlink: {ellipsize(str(d.get('streamlink_path') or t("deps.found")), 54)}"
                 if sl_ok
-                else "✕ streamlink bulunamadı (Canlı yayın akışları çözümlenemez)"
+                else t("deps.streamlink_missing")
             ),
             text_color=p.success if sl_ok else p.danger,
         )
         self._mpv_lbl.configure(
             text=(
-                f"✓ libmpv-2.dll: {ellipsize(str(d.get('mpv_path') or 'Bulundu'), 54)}"
+                f"✓ libmpv-2.dll: {ellipsize(str(d.get('mpv_path') or t("deps.found")), 54)}"
                 if mpv_ok
-                else "✕ libmpv-2.dll bulunamadı (Video oynatıcı başlatılamaz)"
+                else t("deps.libmpv_missing")
             ),
             text_color=p.success if mpv_ok else p.danger,
         )
         port_dir = str(d.get("portable_dir") or "").strip()
         self._portable_lbl.configure(
-            text=f"Taşınabilir klasör: {port_dir}" if port_dir else "Taşınabilir klasör: Seçilmedi (uygulama dizini taranır)"
+            text=t("deps.folder", path=port_dir) if port_dir else t("deps.folder_none")
         )
 
     def _copy_winget_cmd(self) -> None:
@@ -4895,12 +4864,12 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
             self.clipboard_append(cmd)
             self.update_idletasks()
             self._feedback_lbl.configure(
-                text=f"Panoya kopyalandı: {cmd}",
+                text=t("deps.copied", cmd=cmd),
                 text_color=self.theme_manager.current.success,
             )
         except Exception as exc:
             self._feedback_lbl.configure(
-                text=f"Kopyalanamadı ({exc}): {cmd}",
+                text=t("deps.copy_failed", error=exc, cmd=cmd),
                 text_color=self.theme_manager.current.warning,
             )
 
@@ -4909,7 +4878,7 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
 
         chosen = filedialog.askdirectory(
             parent=self,
-            title="streamlink.exe ve libmpv-2.dll içeren taşınabilir klasörü seçin",
+            title=t("deps.pick_title"),
         )
         if not chosen:
             return
@@ -4919,11 +4888,11 @@ class DependencyDiagnosticDialog(ctk.CTkToplevel):
         self._refresh_labels()
         if not self._diag.get("missing"):
             self._feedback_lbl.configure(
-                text="Tüm bağımlılıklar doğrulandı! (libmpv değiştiyse yeniden başlatma önerilir.)",
+                text=t("deps.all_ok"),
                 text_color=self.theme_manager.current.success,
             )
         else:
             self._feedback_lbl.configure(
-                text=f"Eksik kalanlar: {', '.join(self._diag['missing'])}",
+                text=t("deps.still_missing", items=', '.join(self._diag['missing'])),
                 text_color=self.theme_manager.current.warning,
             )

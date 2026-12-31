@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
+from core.i18n import t
 from core.models import (
     ChannelInfo,
     ChatMessage,
@@ -95,7 +96,7 @@ class BasePlatformProvider(ABC):
             channel_slug="",
             quality=quality,
             is_vod=True,
-            error=f"{self.platform_meta.display_name} için VOD çözümleme henüz uygulanmadı.",
+            error=t("error.vod_unsupported", platform=self.platform_meta.display_name),
         )
 
     def get_live_dvr_info(self, channel_slug: str) -> LiveDvrInfo:
@@ -104,7 +105,7 @@ class BasePlatformProvider(ABC):
             available=False,
             platform=self.platform_meta.id,
             channel_slug=self.normalize_channel(channel_slug),
-            reason="Bu platform canlı DVR desteklemiyor.",
+            reason=t("error.dvr_unsupported"),
         )
 
     def resolve_live_dvr_url(
@@ -120,7 +121,7 @@ class BasePlatformProvider(ABC):
             quality=quality,
             is_vod=False,
             is_live_dvr=True,
-            error=dvr_info.reason or "Bu platform canlı DVR desteklemiyor.",
+            error=dvr_info.reason or t("error.dvr_unsupported"),
         )
 
     def get_channel_subscriber_badges(
@@ -144,7 +145,7 @@ class BasePlatformProvider(ABC):
         chat_handle: Any = None,  # noqa: ARG002
     ) -> tuple[bool, str]:
         """Canlı sohbete mesaj gönderir; (basarili_mi, hata_mesaji) döner."""
-        return False, f"{self.platform_meta.display_name} için sohbet gönderimi desteklenmiyor."
+        return False, t("error.chat_unsupported", platform=self.platform_meta.display_name)
 
     def resolve_emote_channel_id(self, channel: ChannelInfo) -> str:
         """3. parti emote API'leri için kanalın platform sayısal kimliğini döner."""

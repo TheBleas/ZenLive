@@ -45,14 +45,15 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 
+# Çevrilen etiketler i18n anahtarı taşır (chat.badge.*)
 _BADGE_LABELS: dict[str, str] = {
-    "broadcaster": "YAYINCI",
+    "broadcaster": "chat.badge.broadcaster",
     "moderator": "MOD",
     "lead_moderator": "MOD",
     "vip": "VIP",
     "og": "OG",
-    "founder": "KURUCU",
-    "subscriber": "ABONE",
+    "founder": "chat.badge.founder",
+    "subscriber": "chat.badge.subscriber",
     "partner": "✓",
     "verified": "✓",
     "staff": "STAFF",
@@ -818,7 +819,7 @@ class _ChatPaneMixin:
 
         provider = self.app.registry.get(channel.platform)
         if provider is None or not provider.platform_meta.supports_chat:
-            self._set_chat_status("Sohbet desteklenmiyor")
+            self._set_chat_status(t("chat.unsupported"))
             return
 
         user = self.app.current_user
@@ -897,7 +898,7 @@ class _ChatPaneMixin:
             self._chat_handle = provider.connect_chat(**kwargs)
         except Exception as exc:
             _log.warning("Sohbet bağlantısı kurulamadı (%s): %s", channel.channel_slug, exc)
-            self._set_chat_status(f"Sohbet hatası: {str(exc)[:40]}")
+            self._set_chat_status(t("chat.error", error=str(exc)[:40]))
         self._sync_chat_composer_visibility()
 
     def _on_third_party_emotes_loaded(self, seq: int, emote_map: dict[str, str]) -> None:
@@ -1303,6 +1304,7 @@ class _ChatPaneMixin:
                             b_base = b.split(":", 1)[0].lower()
                             b_txt = _BADGE_LABELS.get(b_base)
                             if b_txt:
+                                b_txt = t(b_txt) if b_txt.startswith("chat.badge.") else b_txt
                                 self.chat_text.insert("end", f"[{b_txt}] ", ("badge_tag",))
 
                     self.chat_text.insert("end", f"{msg.author}: ", (color_tag,))
@@ -1417,7 +1419,7 @@ class _ChatPaneMixin:
                 start_idx = ranges[idx]
                 end_idx = ranges[idx + 1]
                 self.chat_text.delete(start_idx, end_idx)
-                self.chat_text.insert(start_idx, "<mesaj silindi>\n", ("del_tag",))
+                self.chat_text.insert(start_idx, t("chat.message_deleted") + "\n", ("del_tag",))
         except Exception as exc:
             _log.debug("Sohbet mesajı silme hatası (%s): %s", target_id, exc)
         finally:
@@ -2823,7 +2825,7 @@ class _ChatPaneMixin:
         if not raw_text:
             return
         if len(raw_text) > 500:
-            self._set_composer_feedback("Mesaj en fazla 500 karakter olabilir.", is_error=True)
+            self._set_composer_feedback(t("error.chat_too_long"), is_error=True)
             return
 
         plat = ch.platform.strip().lower()
@@ -2850,7 +2852,7 @@ class _ChatPaneMixin:
             if not ok:
                 if not self.chat_input_entry.get().strip():
                     self.chat_input_entry.insert(0, raw_text)
-                self._set_composer_feedback(err or "Mesaj gönderilemedi.", is_error=True)
+                self._set_composer_feedback(err or t("error.chat_send_failed"), is_error=True)
 
         def _worker() -> None:
             try:
@@ -2859,7 +2861,7 @@ class _ChatPaneMixin:
                 elif handle is not None:
                     ok, err = handle.send_message(raw_text)
                 else:
-                    ok, err = False, "Sohbet bağlantısı hazır değil."
+                    ok, err = False, t("error.chat_not_ready")
             except Exception as exc:
                 ok, err = False, str(exc)[:100]
             self.app.call_ui(lambda res_ok=ok, res_err=err: _finish(res_ok, res_err))
