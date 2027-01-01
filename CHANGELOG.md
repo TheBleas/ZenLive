@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v1.0.5] - 2027-01-01
+
+### Added
+
+- In-app updates. ZenLive checks GitHub for a new version at startup and every six hours, then shows a notification and an **Update** button in the top bar. **Update Now** downloads the installer, verifies its SHA-256 hash, installs it, and opens ZenLive again.
+- **Settings > General > Behavior & Startup** shows the installed version, a **Check for Updates** button, and a switch that turns off automatic checks.
+
 ## [v1.0.4] - 2027-01-01
 
 ### Fixed
@@ -85,7 +92,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Windows DPAPI (`CryptProtectData`) encryption for locally stored tokens and cookies in SQLite, plus five themes and ten interface languages.
 - Windows installer (`ZenLive_Setup.exe`) bundling portable `Streamlink` and `libmpv-2.dll`, SHA-256 verification (`SHA256SUMS.txt`), and GitHub Actions CI.
 
-[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.4...main
+[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.5...main
+[v1.0.5]: https://github.com/TheBleas/ZenLive/compare/v1.0.4...v1.0.5
 [v1.0.4]: https://github.com/TheBleas/ZenLive/compare/v1.0.3...v1.0.4
 [v1.0.3]: https://github.com/TheBleas/ZenLive/compare/v1.0.2...v1.0.3
 [v1.0.2]: https://github.com/TheBleas/ZenLive/compare/v1.0.1...v1.0.2

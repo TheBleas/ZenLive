@@ -14,6 +14,7 @@ import customtkinter as ctk
 from assets.logo_assets import get_check_icon, get_chevron_icon, get_platform_wordmark
 from assets.media_cache import get_media_cache
 from core.config import (
+    APP_VERSION,
     BOOST_STEPS,
     LEGACY_KANALLAR_PATH,
     MONITOR_PANELS,
@@ -530,6 +531,9 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             if getattr(self, "_lang_unsub", None):
                 self._lang_unsub()
                 self._lang_unsub = None
+            if getattr(self, "_updates_unsub", None):
+                self._updates_unsub()
+                self._updates_unsub = None
 
     def _on_configure(self, _event: tk.Event) -> None:
         if self._resize_after_id:
@@ -689,6 +693,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
         self.minimize_to_tray_var = tk.BooleanVar(value=False)
         self.keep_bg_playing_var = tk.BooleanVar(value=False)
         self.chat_input_enabled_var = tk.BooleanVar(value=True)
+        self.auto_update_var = tk.BooleanVar(value=True)
 
         self._mon_res_to_lbl = dict(MONITOR_RESOLUTIONS)
         self._mon_lbl_to_res = {lbl: key for key, lbl in MONITOR_RESOLUTIONS}
@@ -1009,6 +1014,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             ("sw_minimize_to_tray", "settings.prefs.tray", self.minimize_to_tray_var, "settings.prefs.tray_info"),
             ("sw_keep_bg_playing", "settings.prefs.keep_bg", self.keep_bg_playing_var, "settings.prefs.keep_bg_info"),
             ("sw_chat_input", "settings.prefs.chat_input", self.chat_input_enabled_var, "settings.prefs.chat_input_info"),
+            ("sw_auto_update", "settings.prefs.updates", self.auto_update_var, "settings.prefs.updates_info"),
         ]
 
         rows_wrap = ctk.CTkFrame(body, fg_color="transparent")
@@ -1062,6 +1068,82 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
                 div.grid(row=grid_r, column=0, sticky="ew")
                 grid_r += 1
                 self._pref_dividers.append(div)
+
+        self._build_update_row(body, p)
+
+    def _build_update_row(self, body: Any, p: ThemePalette) -> None:
+        """Kurulu sürümü, denetim sonucunu ve elle denetim düğmesini gösteren satır."""
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 14))
+        row.grid_columnconfigure(0, weight=1)
+        self.update_version_lbl = ctk.CTkLabel(
+            row, text="", anchor="w", height=18, font=ctk.CTkFont(family=FONT_FAMILY, size=13)
+        )
+        self.update_version_lbl.grid(row=0, column=0, sticky="w")
+        self.update_status_lbl = ctk.CTkLabel(
+            row,
+            text="",
+            anchor="w",
+            justify="left",
+            height=18,
+            wraplength=420,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12),
+        )
+        self.update_status_lbl.grid(row=1, column=0, sticky="w")
+        self.update_check_btn = ctk.CTkButton(
+            row,
+            text="",
+            width=176,
+            height=36,
+            corner_radius=BTN_RADIUS,
+            border_width=0,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            command=self._on_update_btn,
+        )
+        self.update_check_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
+        apply_hover_border(self.update_check_btn, self.theme_manager)
+        self._refresh_update_row()
+        updates = getattr(self.app, "updates", None)
+        if updates is not None:
+            self._updates_unsub = updates.subscribe(self._refresh_update_row)
+
+    def _on_update_btn(self) -> None:
+        updates = self.app.updates
+        if updates.has_update:
+            updates.open_dialog()
+        else:
+            updates.check()
+
+    def _refresh_update_row(self) -> None:
+        if not hasattr(self, "update_check_btn") or not self.update_check_btn.winfo_exists():
+            return
+        p = self.theme_manager.current
+        updates = getattr(self.app, "updates", None)
+        status = updates.status if updates is not None else "idle"
+        has_update = updates is not None and updates.has_update
+        text, color = "", p.text_secondary
+        if has_update:
+            text, color = self._t("update.available", version=updates.release.version), p.text_primary
+        elif status in ("checking", "latest"):
+            text = self._t(f"update.{status}")
+        elif status == "error":
+            text, color = self._t(f"update.error_{updates.error_code}"), p.danger
+        self.update_version_lbl.configure(
+            text=self._t("settings.update.version", version=APP_VERSION), text_color=p.text_primary
+        )
+        self.update_status_lbl.configure(text=text, text_color=color)
+        if text:
+            self.update_status_lbl.grid()
+        else:
+            self.update_status_lbl.grid_remove()
+        self.update_check_btn.configure(
+            text=self._t("update.now" if has_update else "settings.update.check"),
+            state="disabled" if status == "checking" else "normal",
+            fg_color=p.accent if has_update else p.surface_alt,
+            hover_color=p.accent_hover if has_update else p.card_hover,
+            text_color=p.accent_fg if has_update else p.text_primary,
+            text_color_disabled=p.text_muted,
+        )
 
     def _on_pref_switch(self, var: tk.BooleanVar, value: bool) -> None:
         var.set(value)
@@ -2700,6 +2782,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             self.minimize_to_tray_var.set(bool(prefs.extra.get("minimize_to_tray", False)))
             self.keep_bg_playing_var.set(bool(prefs.extra.get("keep_bg_streams_playing", False)))
             self.chat_input_enabled_var.set(bool(prefs.extra.get("chat_input_enabled", True)))
+            self.auto_update_var.set(bool(prefs.extra.get("auto_update_check", True)))
         finally:
             self._loading_prefs = False
 
@@ -2740,6 +2823,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
         prefs.extra["minimize_to_tray"] = bool(self.minimize_to_tray_var.get())
         prefs.extra["keep_bg_streams_playing"] = bool(self.keep_bg_playing_var.get())
         prefs.extra["chat_input_enabled"] = bool(self.chat_input_enabled_var.get())
+        prefs.extra["auto_update_check"] = bool(self.auto_update_var.get())
 
         self.app.save_user_preferences(prefs)
 
@@ -3094,6 +3178,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             lbl_key = row_ref.get("lbl_key")
             if lbl_key:
                 row_ref["lbl"].configure(text=self._t(lbl_key))
+        self._refresh_update_row()
 
         res_n, pan_n = self._current_monitor_specs()
         self.mon_tuning_lbl.configure(text=describe_monitor_tuning(res_n, pan_n))
@@ -3214,6 +3299,7 @@ class SettingsView(ParkedViewMixin, ctk.CTkFrame):
             row_ref["sw"].apply_colors(**self._pref_switch_colors(palette))
         for div in self._pref_dividers:
             div.configure(fg_color=palette.border)
+        self._refresh_update_row()
 
         self.import_legacy_btn.configure(
             fg_color=palette.accent,

@@ -19,6 +19,7 @@ from core.i18n import t
 from core.models import ChannelInfo, User
 from themes.theme_manager import ThemePalette
 from ui.widgets import (
+    BTN_RADIUS,
     FONT_FAMILY,
     attach_tooltip,
     bind_clickable_tree,
@@ -125,6 +126,19 @@ class TopBar(ctk.CTkFrame):
         self.right_bar = ctk.CTkFrame(self, fg_color="transparent")
         self.right_bar.grid(row=0, column=2, padx=(12, 16), pady=10, sticky="e")
 
+        # Yeni sürüm bulununca Ayarlar ikonunun solunda görünür
+        self.update_btn = ctk.CTkButton(
+            self.right_bar,
+            text="",
+            width=88,
+            height=32,
+            corner_radius=BTN_RADIUS,
+            border_width=0,
+            cursor="hand2",
+            font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+            command=self._on_update_click,
+        )
+
         self.settings_btn = ctk.CTkButton(
             self.right_bar,
             text="",
@@ -147,6 +161,11 @@ class TopBar(ctk.CTkFrame):
         self.bottom_border = ctk.CTkFrame(self, height=1, corner_radius=0)
         self.bottom_border.grid(row=1, column=0, columnspan=3, sticky="ew")
 
+        updates = getattr(app, "updates", None)
+        languages = getattr(app, "language_manager", None)
+        self._update_unsubs = [
+            source.subscribe(self._refresh_update_btn) for source in (updates, languages) if source is not None
+        ]
         self._unsub = self.theme_manager.subscribe(self.apply_theme)
         self.bind("<Destroy>", self._on_destroy, add="+")
         if hasattr(self, "bottom_border"):
@@ -164,6 +183,21 @@ class TopBar(ctk.CTkFrame):
             if self._unsub:
                 self._unsub()
                 self._unsub = None
+            for unsub in self._update_unsubs:
+                unsub()
+            self._update_unsubs.clear()
+
+    def _on_update_click(self) -> None:
+        self.app.updates.open_dialog()
+
+    def _refresh_update_btn(self, _code: str = "") -> None:
+        updates = getattr(self.app, "updates", None)
+        if updates is not None and updates.has_update:
+            self.update_btn.configure(text=t("topbar.update"))
+            if not self.update_btn.winfo_manager():
+                self.update_btn.pack(side="left", padx=(0, 10), before=self.settings_btn)
+        elif self.update_btn.winfo_manager():
+            self.update_btn.pack_forget()
 
     def _on_home_click(self) -> None:
         self.app.show_home()
@@ -502,6 +536,9 @@ class TopBar(ctk.CTkFrame):
             )
         )
         self.brand_lbl.configure(text_color=palette.text_primary)
+        self.update_btn.configure(
+            fg_color=palette.accent, hover_color=palette.accent_hover, text_color=palette.accent_fg
+        )
         self.brand_box.configure(fg_color="transparent", border_width=0)
 
         for key in self._nav_items:

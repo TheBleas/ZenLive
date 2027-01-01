@@ -50,6 +50,7 @@ from ui.player_view import PlayerView, _Win32FullscreenState
 from ui.settings_view import SettingsView
 from ui.topbar import TopBar
 from ui.tray import SystemTrayManager
+from ui.updates import UpdateController
 from ui.widgets import (
     DependencyDiagnosticDialog,
     KickFollowImportDialog,
@@ -137,6 +138,7 @@ class ZenLiveApp(ctk.CTk):
         self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
+        self.updates = UpdateController(self)
         self.topbar = TopBar(self, self)
         self.view_container = ctk.CTkFrame(
             self,
@@ -191,6 +193,7 @@ class ZenLiveApp(ctk.CTk):
         self._dep_dialog: DependencyDiagnosticDialog | None = None
         self.after(20, self._bootstrap_workspace)
         self.after(250, self._check_runtime_dependencies_on_startup)
+        self.after(300, lambda: None if self._closing else self.updates.start())
 
     def _check_runtime_dependencies_on_startup(self) -> None:
         if self._closing:
@@ -1495,6 +1498,7 @@ class ZenLiveApp(ctk.CTk):
             self.minimize_to_tray()
             return
         self._closing = True
+        self.updates.dispose()
         self._tray_minimized = False
         try:
             self._tray.stop()

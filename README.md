@@ -72,6 +72,8 @@ The channels and chat messages shown are sample data.
 
 Download **`ZenLive_Setup.exe`** from the [Latest Release](https://github.com/TheBleas/ZenLive/releases/latest). The installer bundles `ZenLive.exe`, `libmpv-2.dll`, GLSL shaders, and portable `Streamlink` so no manual setup is needed.
 
+From v1.0.5, an installed copy checks GitHub for new versions and can update itself. Click **Update** in the top bar, or use **Check for Updates** in **Settings > General > Behavior & Startup**. ZenLive downloads the new installer, compares its SHA-256 hash with the one GitHub publishes for the release, and then installs it. Automatic checks can be turned off in the same section. Older versions need one manual install of v1.0.5 or later.
+
 ### Option 2: Running from Source
 
 1. Install **Python 3.10+** (Windows 10/11 64-bit).

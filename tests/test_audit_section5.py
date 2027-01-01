@@ -12,12 +12,12 @@ from installer.release_checksums import compute_sha256, write_sha256_manifest
 
 def test_version_info_spec_installer_and_sha256_generator(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parent.parent
-    assert APP_VERSION == "1.0.4"
+    assert APP_VERSION == "1.0.5"
 
     ver_path = root / "installer" / "version_info.txt"
     ver_src = ver_path.read_text(encoding="utf-8")
     ast.parse(ver_src)
-    for token in ("OriginalFilename", "ZenLive.exe", "ProductName", "FileVersion", "ProductVersion", "1.0.4"):
+    for token in ("OriginalFilename", "ZenLive.exe", "ProductName", "FileVersion", "ProductVersion", "1.0.5"):
         assert token in ver_src
 
     spec_src = (root / "ZenLive.spec").read_text(encoding="utf-8")
@@ -32,7 +32,7 @@ def test_version_info_spec_installer_and_sha256_generator(tmp_path: Path) -> Non
 
     iss_src = (root / "installer" / "ZenLive.iss").read_text(encoding="utf-8")
     for directive in (
-        "1.0.4",
+        "1.0.5",
         "VersionInfoVersion",
         "VersionInfoCompany",
         "VersionInfoProductName",
