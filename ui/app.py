@@ -62,6 +62,7 @@ from ui.widgets import (
     ellipsize,
     install_text_context_menu,
     send_windows_desktop_notification,
+    TkBackgroundSync,
     sync_tk_backgrounds,
 )
 
@@ -114,6 +115,8 @@ class ZenLiveApp(ctk.CTk):
         self._last_settings_refresh_sig: Any = None
         self._removed_channel_ts: dict[str, float] = {}
         self.transition = ScreenTransition(self)
+        self._tk_background_sync = TkBackgroundSync(self, lambda: self.transition.is_running)
+        self._tk_backgrounds_ready = False
         self._app_fs = _Win32FullscreenState()
 
         # Pencere başlığı, responsive boyut/DPI sınırları, simge ve Win11 DWM başlık çubuğu
@@ -466,8 +469,17 @@ class ZenLiveApp(ctk.CTk):
         self.configure(fg_color=palette.bg)
         self.view_container.configure(fg_color=palette.bg)
         self.theme_manager.apply_win11_titlebar(self)
-        # Diğer ekranlar da yeni renklerini aldıktan sonra çalışsın
+        if self._tk_backgrounds_ready:
+            self.schedule_background_sync()
+            return
+        # Açılışta varsayılan gri zemin hiç görünmesin; diğer ekranlar renklerini aldıktan sonra çalışsın
+        self._tk_backgrounds_ready = True
         self.after_idle(lambda: None if self._closing else sync_tk_backgrounds(self))
+
+    def schedule_background_sync(self) -> None:
+        """Ham Tk zeminlerini, süren ekran geçişi bittikten sonra parça parça yeni temaya eşitler."""
+        if not self._closing:
+            self._tk_background_sync.schedule()
 
     # ------------------------------------------------------------------
     # Doğrudan Başlangıç & Tercih Yönetimi
@@ -1498,6 +1510,7 @@ class ZenLiveApp(ctk.CTk):
             self.minimize_to_tray()
             return
         self._closing = True
+        self._tk_background_sync.cancel()
         self.updates.dispose()
         self._tray_minimized = False
         try:

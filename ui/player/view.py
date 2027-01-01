@@ -1213,7 +1213,11 @@ class PlayerView(
         self._configure_chat_tags(palette)
         self._apply_chat_overlay_theme(palette)
         self._apply_chat_composer_theme(palette)
-        sync_tk_backgrounds(self)
+        schedule_sync = getattr(self.app, "schedule_background_sync", None)
+        if schedule_sync is not None and self.winfo_viewable():
+            schedule_sync()
+        else:
+            sync_tk_backgrounds(self)
 
         if self.player is not None and self.app.current_prefs is not None:
             try:

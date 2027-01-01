@@ -13,6 +13,7 @@ from core.i18n import LanguageManager
 from core.models import ChannelInfo, ChatNotice, PlatformMeta, UserPreferences
 from themes.theme_manager import THEMES, ThemeManager
 from ui.player.view import PlayerView
+from ui.widgets import TkBackgroundSync, sync_tk_backgrounds
 
 
 def _pinned(notice_id: str) -> dict[str, object]:
@@ -120,6 +121,68 @@ def test_oled_panel_lines_and_tk_backgrounds_are_black(pv) -> None:
     pv.theme_manager.set_theme("zen_dark")
     pv.apply_theme(pv.theme_manager.current)
     assert pv.chat_left_border.cget("fg_color") == THEMES["zen_dark"].border
+
+
+def test_background_sync_waits_for_transition_and_works_in_small_steps(pv, monkeypatch) -> None:
+    root = pv.app
+    frames = [ctk.CTkFrame(root, bg_color="#111111") for _ in range(10)]
+    jobs: list[object] = []
+    monkeypatch.setattr(root, "after", lambda _ms, fn: jobs.append(fn) or f"job{len(jobs)}")
+    monkeypatch.setattr(root, "after_cancel", lambda _job: None)
+    busy = [True]
+    sync = TkBackgroundSync(root, lambda: busy[0])
+
+    def _done() -> int:
+        return sum(tk.Frame.cget(f, "bg") == "#222222" for f in frames)
+
+    sync_tk_backgrounds(root)
+    for frame in frames:
+        frame._bg_color = "#222222"
+    sync.schedule()
+    jobs.pop(0)()
+    assert _done() == 0 and sync.is_pending, "geçiş sürerken zemin boyanmamalı"
+
+    busy[0] = False
+    jobs.pop(0)()
+    assert 0 < _done() <= TkBackgroundSync._BATCH
+    while jobs:
+        jobs.pop(0)()
+    assert _done() == len(frames)
+    assert not sync.is_pending
+
+
+def test_background_sync_does_not_relayout_parents(pv) -> None:
+    root = pv.app
+    outer = ctk.CTkFrame(root, bg_color="#111111")
+    outer.place(x=0, y=0)
+    inner = ctk.CTkFrame(outer, bg_color="#111111")
+    inner.grid(row=0, column=0)
+    ctk.CTkFrame(inner, width=40, height=12, bg_color="#111111").pack()
+    sync_tk_backgrounds(root)
+    root.update_idletasks()
+    before = (outer.winfo_reqwidth(), outer.winfo_reqheight())
+    assert before != (200, 200)
+
+    sizes: list[tuple[int, int]] = []
+    outer.bind("<Configure>", lambda e: sizes.append((e.width, e.height)))
+    for widget in (outer, inner):
+        widget._bg_color = "#222222"
+    sync_tk_backgrounds(root)
+    root.update_idletasks()
+    assert tk.Frame.cget(inner, "bg") == "#222222"
+    assert (outer.winfo_reqwidth(), outer.winfo_reqheight()) == before
+    assert all(size == before for size in sizes)
+
+
+def test_visible_player_theme_change_defers_background_sync(pv, monkeypatch) -> None:
+    calls: list[str] = []
+    pv.app.schedule_background_sync = lambda: calls.append("later")
+    monkeypatch.setattr("ui.player.view.sync_tk_backgrounds", lambda _w: calls.append("now"))
+    monkeypatch.setattr(pv, "winfo_viewable", lambda: True)
+    pv.apply_theme(THEMES["zen_dark"])
+    monkeypatch.setattr(pv, "winfo_viewable", lambda: False)
+    pv.apply_theme(THEMES["oled_black"])
+    assert calls == ["later", "now"]
 
 
 def test_fullscreen_idle_hides_static_chat_parts_and_pointer_restores_them(pv) -> None:

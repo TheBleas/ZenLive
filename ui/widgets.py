@@ -63,6 +63,7 @@ __all__ = [
     "format_relative_time_tr",
     "ellipsize",
     "sync_tk_backgrounds",
+    "TkBackgroundSync",
     "extract_initials",
     "bind_clickable_tree",
     "apply_hover_scale",
@@ -148,21 +149,104 @@ def format_relative_time_tr(published_at: str, style: str = "twitch") -> str:
     return format_relative_time(published_at, style=style)
 
 
+def _stale_tk_backgrounds(root: Any) -> list[tuple[Any, str]]:
+    """Ham zemini tema renginden farklı CTk widget'larını en derindekinden başlayarak döner."""
+    found: list[tuple[Any, str]] = []
+    level = [root]
+    while level:
+        children: list[Any] = []
+        for widget in level:
+            try:
+                children.extend(widget.winfo_children())
+                if isinstance(widget, ctk.CTkBaseClass):
+                    color = str(widget._apply_appearance_mode(widget._bg_color))
+                    if str(tk.Frame.cget(widget, "bg")).lower() != color.lower():
+                        found.append((widget, color))
+            except (tk.TclError, AttributeError):
+                continue
+        level = children
+    found.reverse()
+    return found
+
+
+def _paint_tk_backgrounds(items: Sequence[tuple[Any, str]]) -> None:
+    """Zeminleri sayfayı yeniden yerleştirmeden boyar; öğeler en derinden başlayarak sıralı olmalıdır.
+
+    Tk, zemini değişen çerçeveye ilk genişlik ve yüksekliğini yeniden istetir. Çerçevenin kendi yerleşimi
+    önce sıraya alınınca gerçek boyut, üst öğe yerleşmeden geri gelir ve hiçbir şey kaymaz.
+    """
+    for widget, _color in items:
+        for manager in ("grid", "pack"):
+            try:
+                call, path = widget.tk.call, widget._w
+                if call(manager, "slaves", path) and widget.tk.getboolean(call(manager, "propagate", path)):
+                    call(manager, "propagate", path, False)
+                    call(manager, "propagate", path, True)
+            except (tk.TclError, AttributeError):
+                continue
+    for widget, color in items:
+        try:
+            tk.Frame.configure(widget, bg=color)
+        except tk.TclError:
+            continue
+
+
 def sync_tk_backgrounds(root: Any) -> None:
     """CTk widget'larının ham Tk zeminini tema rengine eşitler.
 
     CustomTkinter bu zemini yalnızca oluşturma anında boyar; sonradan tema uygulanınca
     varsayılan gri kalır ve yeniden boyutlanırken görünür.
     """
-    stack = [root]
-    while stack:
-        widget = stack.pop()
-        try:
-            stack.extend(widget.winfo_children())
-            if isinstance(widget, ctk.CTkBaseClass):
-                tk.Frame.configure(widget, bg=widget._apply_appearance_mode(widget._bg_color))
-        except (tk.TclError, AttributeError):
-            continue
+    _paint_tk_backgrounds(_stale_tk_backgrounds(root))
+
+
+class TkBackgroundSync:
+    """Ham Tk zeminlerini, tema geçişi bittikten sonra arayüzü bekletmeden küçük parçalarla eşitler.
+
+    Her zemin değişimi widget'ı yeniden çizdirir; yüzlercesi bir arada geçişin başlamasını geciktirir.
+    """
+
+    _BATCH = 4
+    _STEP_MS = 15
+    _BUSY_RETRY_MS = 60
+
+    def __init__(self, window: Any, is_busy: Callable[[], bool]) -> None:
+        self._window = window
+        self._is_busy = is_busy
+        self._after_id: str | None = None
+        self._items: list[tuple[Any, str]] | None = None
+
+    @property
+    def is_pending(self) -> bool:
+        return self._after_id is not None
+
+    def schedule(self) -> None:
+        """Eşitlemeyi baştan başlatır; süren iş varsa yerini alır."""
+        self.cancel()
+        self._after_id = self._window.after(self._BUSY_RETRY_MS, self._step)
+
+    def cancel(self) -> None:
+        self._items = None
+        if self._after_id is not None:
+            try:
+                self._window.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _step(self) -> None:
+        self._after_id = None
+        if self._is_busy():
+            self._after_id = self._window.after(self._BUSY_RETRY_MS, self._step)
+            return
+        if self._items is None:
+            self._items = _stale_tk_backgrounds(self._window)
+        batch, self._items = self._items[: self._BATCH], self._items[self._BATCH :]
+        _paint_tk_backgrounds(batch)
+        if not self._items:
+            self._items = None
+            return
+        self._after_id = self._window.after(self._STEP_MS, self._step)
 
 
 def ellipsize(text: str, max_chars: int = 56) -> str:

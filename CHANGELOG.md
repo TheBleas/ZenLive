@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - In-app updates. ZenLive checks GitHub for a new version at startup and every six hours, then shows a notification and an **Update** button in the top bar. **Update Now** downloads the installer, verifies its SHA-256 hash, installs it, and opens ZenLive again.
 - **Settings > General > Behavior & Startup** shows the installed version, a **Check for Updates** button, and a switch that turns off automatic checks.
 
+### Fixed
+
+- Changing the theme no longer pauses for about a second before the new colors appear. The delay started in v1.0.4.
+
 ## [v1.0.4] - 2027-01-01
 
 ### Fixed
