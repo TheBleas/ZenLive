@@ -62,6 +62,7 @@ __all__ = [
     "format_vod_duration",
     "format_relative_time_tr",
     "ellipsize",
+    "sync_tk_backgrounds",
     "extract_initials",
     "bind_clickable_tree",
     "apply_hover_scale",
@@ -145,6 +146,23 @@ def format_vod_duration(seconds: float | None, pad_hours: bool = False) -> str:
 def format_relative_time_tr(published_at: str, style: str = "twitch") -> str:
     """Zaman damgasını etkin arayüz dilinde göreli zamana çevirir."""
     return format_relative_time(published_at, style=style)
+
+
+def sync_tk_backgrounds(root: Any) -> None:
+    """CTk widget'larının ham Tk zeminini tema rengine eşitler.
+
+    CustomTkinter bu zemini yalnızca oluşturma anında boyar; sonradan tema uygulanınca
+    varsayılan gri kalır ve yeniden boyutlanırken görünür.
+    """
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        try:
+            stack.extend(widget.winfo_children())
+            if isinstance(widget, ctk.CTkBaseClass):
+                tk.Frame.configure(widget, bg=widget._apply_appearance_mode(widget._bg_color))
+        except (tk.TclError, AttributeError):
+            continue
 
 
 def ellipsize(text: str, max_chars: int = 56) -> str:

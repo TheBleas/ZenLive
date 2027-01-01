@@ -487,7 +487,7 @@ class TopBar(ctk.CTkFrame):
         self._last_theme_sig = theme_sig
 
         self.configure(fg_color=palette.topbar)
-        border_col = palette.bg if self._active_view == "home" else palette.border
+        border_col = palette.bg if self._active_view == "home" else palette.divider
         self.bottom_border.configure(fg_color=border_col)
 
         diamond_color = palette.text_primary if palette.is_light else "#FFFFFF"

@@ -6,10 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v1.0.4] - 2027-01-01
+
 ### Fixed
 
 - Dialogs, notifications, error messages, chat badges, and the tray menu now follow the selected language. Many of them were always shown in Turkish.
 - Messages printed by the Kick and Twitch console codes are shown in the selected language too.
+- OLED Black no longer shows gray lines around the chat, tab bar, and sidebar on displays scaled to 200% or 300%.
+- Gray blocks no longer flash behind panels while the window is resized.
+- In fullscreen, and in theater mode with `F11`, the message box, pinned messages, polls, and the mouse cursor hide when the mouse is idle. The tab bar stays hidden in both. Text typed in the message box is kept.
+- Moving the mouse on another monitor no longer keeps the fullscreen controls open.
 
 ## [v1.0.3] - 2026-12-31
 
@@ -79,7 +85,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Windows DPAPI (`CryptProtectData`) encryption for locally stored tokens and cookies in SQLite, plus five themes and ten interface languages.
 - Windows installer (`ZenLive_Setup.exe`) bundling portable `Streamlink` and `libmpv-2.dll`, SHA-256 verification (`SHA256SUMS.txt`), and GitHub Actions CI.
 
-[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.3...main
+[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.4...main
+[v1.0.4]: https://github.com/TheBleas/ZenLive/compare/v1.0.3...v1.0.4
 [v1.0.3]: https://github.com/TheBleas/ZenLive/compare/v1.0.2...v1.0.3
 [v1.0.2]: https://github.com/TheBleas/ZenLive/compare/v1.0.1...v1.0.2
 [v1.0.1]: https://github.com/TheBleas/ZenLive/releases/tag/v1.0.1

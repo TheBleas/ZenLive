@@ -75,6 +75,11 @@ class ThemePalette:
     chat_bg: str
     swatches: tuple[str, str, str, str]
 
+    @property
+    def divider(self) -> str:
+        """Paneller arası ince ayırıcı rengi; OLED'de sabit gri çizgi kalmasın diye zeminle aynıdır."""
+        return self.bg if self.id == "oled_black" else self.border
+
 
 THEMES: OrderedDict[str, ThemePalette] = OrderedDict(
     [

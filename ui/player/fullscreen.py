@@ -360,6 +360,106 @@ class _Win32FullscreenState:
 class _FullscreenMixin:
     """PlayerView için tam ekran, tiyatro modu, fare izleme ve bölme görünürlüğü metotları."""
 
+    # Ekranı kaplayan kiplerde sabit öğelerin ekranda kalabileceği süreler (OLED yanma izi önlemi)
+    _CHAT_INPUT_HOLD_SEC: float = 20.0
+    _CHAT_CARD_HOLD_SEC: float = 8.0
+    _STATE_CARD_HOLD_SEC: float = 30.0
+    _CHAT_PAUSE_HOLD_SEC: float = 60.0
+    _state_card_hidden: bool = False
+    _state_card_since: float = 0.0
+    _idle_chrome_hidden: bool = False
+
+    def _covers_screen(self) -> bool:
+        """Yayın ekranın tamamını kaplıyorsa True döner (tam ekran veya F11 ile tiyatro modu)."""
+        if self._vod_panel_open:
+            return False
+        return self._fs_helper.active or (
+            self._theater_mode and bool(getattr(self.app, "is_app_fullscreen", False))
+        )
+
+    def _is_idle_immersive(self) -> bool:
+        return self._covers_screen() and not self._fs_controls_visible
+
+    def _pointer_in_app(self, mx: int, my: int) -> bool:
+        x, y = self.app.winfo_rootx(), self.app.winfo_rooty()
+        return x <= mx < x + self.app.winfo_width() and y <= my < y + self.app.winfo_height()
+
+    def _note_user_activity(self, _event: tk.Event | None = None) -> None:
+        """Yazı yazmayı da fare hareketi gibi etkinlik sayar."""
+        self._last_pointer_move_ts = time.monotonic()
+        if self._is_idle_immersive():
+            self._fs_controls_visible = True
+            self._sync_overlay_bar()
+
+    def _hold_chat_cards(self) -> None:
+        """Yeni gelen anket/sabit mesaj kartını, kontroller gizliyken de kısa süre gösterir."""
+        self._chat_cards_hold_until = time.monotonic() + self._CHAT_CARD_HOLD_SEC
+        self._sync_idle_chrome()
+
+    def _set_state_card_visible(self, show: bool) -> None:
+        if show == (not self._state_card_hidden):
+            return
+        self._state_card_hidden = not show
+        if show:
+            self.overlay_card.place(relx=0.5, rely=0.5, anchor="center")
+        else:
+            self.overlay_card.place_forget()
+
+    def _chat_input_in_use(self) -> bool:
+        if self._emote_picker_open or self.chat_input_entry.get():
+            return True
+        try:
+            focused = self.focus_get()
+        except Exception:
+            return False
+        return focused is not None and str(focused).startswith(str(self.chat_input_bar))
+
+    def _sync_idle_chrome(self) -> None:
+        """Ekranı kaplayan kiplerde, fare durunca sohbetin sabit öğelerini ve imleci gizler."""
+        now = time.monotonic()
+        idle_for = now - self._last_pointer_move_ts
+        quiet = self._is_idle_immersive()
+
+        hide_input = quiet and (idle_for >= self._CHAT_INPUT_HOLD_SEC or not self._chat_input_in_use())
+        if hide_input and not self._chat_input_idle_hidden and self.chat_input_bar.winfo_manager() == "grid":
+            self._chat_input_idle_hidden = True
+            # Satır yüksekliği korunur; böylece mesajlar her fare hareketinde zıplamaz
+            self.chat_panel.grid_rowconfigure(3, minsize=self.chat_input_bar.winfo_height())
+            self._close_emote_picker()
+            self.chat_input_bar.grid_remove()
+            if not self.chat_input_entry.get():
+                self.focus_set()
+        elif not hide_input and self._chat_input_idle_hidden:
+            self._chat_input_idle_hidden = False
+            self.chat_input_bar.grid()
+            self.chat_panel.grid_rowconfigure(3, minsize=0)
+
+        hide_cards = quiet and now >= self._chat_cards_hold_until
+        if hide_cards and not self._chat_cards_idle_hidden and self.chat_overlay_stack.winfo_manager() == "grid":
+            self._chat_cards_idle_hidden = True
+            self.chat_panel.grid_rowconfigure(1, minsize=self.chat_overlay_stack.winfo_height())
+            self.chat_overlay_stack.grid_remove()
+        elif not hide_cards and self._chat_cards_idle_hidden:
+            self._chat_cards_idle_hidden = False
+            self.chat_overlay_stack.grid(row=1, column=0, sticky="ew", padx=(1, 0))
+            self.chat_panel.grid_rowconfigure(1, minsize=0)
+
+        if quiet and not self._chat_auto_scroll and idle_for >= self._CHAT_PAUSE_HOLD_SEC:
+            self._resume_chat_autoscroll()
+
+        self._set_state_card_visible(
+            not (quiet and now - max(self._last_pointer_move_ts, self._state_card_since) >= self._STATE_CARD_HOLD_SEC)
+        )
+
+        if quiet != self._idle_chrome_hidden:
+            self._idle_chrome_hidden = quiet
+            tk.Frame.configure(self, cursor="none" if quiet else "")
+            self.chat_text.configure(cursor="none" if quiet else "arrow")
+            if quiet:
+                self.new_msgs_btn.place_forget()
+            elif not self._chat_auto_scroll:
+                self._place_new_msgs_btn()
+
     def _toggle_fullscreen_chat(self) -> None:
         """Tam ekrandan çıkmadan sohbeti sağ tarafta açar/kapatır."""
         self._fs_chat_open = not self._fs_chat_open
@@ -490,8 +590,11 @@ class _FullscreenMixin:
             dx = abs(mx - self._last_pointer_xy[0])
             dy = abs(my - self._last_pointer_xy[1])
             now = time.monotonic()
-            if dx >= 3 or dy >= 3:
+            moved = dx >= 3 or dy >= 3
+            if moved:
                 self._last_pointer_xy = (mx, my)
+            # Fare başka monitörde geziniyorsa kontroller bu ekranda açık kalmasın
+            if moved and self._pointer_in_app(mx, my):
                 self._last_pointer_move_ts = now
                 if not self._fs_controls_visible:
                     self._fs_controls_visible = True
@@ -523,6 +626,7 @@ class _FullscreenMixin:
                 ):
                     self._fs_controls_visible = False
                     self._sync_overlay_bar()
+            self._sync_idle_chrome()
         except Exception as exc:
             _log.debug("Tam ekran işaretçi yoklama hatası: %s", exc)
         self._fs_poll_after_id = self.after(180, self._poll_fullscreen_pointer)
@@ -544,6 +648,7 @@ class _FullscreenMixin:
                 self.video_holder.grid_configure(row=1, column=0, sticky="nsew")
             if self._speed_pill is not None and self._speed_pill.is_visible:
                 self._speed_pill.reposition(self.video_holder)
+            self._sync_idle_chrome()
         except Exception as exc:
             _log.debug("Overlay bar senkronizasyon hatası: %s", exc)
 
@@ -557,7 +662,7 @@ class _FullscreenMixin:
         else:
             self.left_sidebar.grid_remove()
 
-        if in_fs:
+        if self._covers_screen():
             self.stream_tab_bar.grid_remove()
         else:
             self.stream_tab_bar.grid(row=0, column=1, columnspan=2, sticky="ew")

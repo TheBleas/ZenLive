@@ -543,6 +543,12 @@ class _ChatPaneMixin:
             self._emote_picker_tab: str = "all"
         if not hasattr(self, "_emote_tab_buttons"):
             self._emote_tab_buttons: dict[str, ctk.CTkButton] = {}
+        if not hasattr(self, "_chat_input_idle_hidden"):
+            self._chat_input_idle_hidden: bool = False
+        if not hasattr(self, "_chat_cards_idle_hidden"):
+            self._chat_cards_idle_hidden: bool = False
+        if not hasattr(self, "_chat_cards_hold_until"):
+            self._chat_cards_hold_until: float = 0.0
 
     def _ensure_chat_tag_tracking(self) -> None:
         if not hasattr(self, "_loaded_emote_batch"):
@@ -703,6 +709,7 @@ class _ChatPaneMixin:
             if getattr(self, "_emote_picker_open", False)
             else self.focus_set(),
         )
+        self.chat_input_entry.bind("<KeyPress>", self._note_user_activity, add="+")
 
         self.chat_emote_btn = ctk.CTkButton(
             self.chat_composer_wrap,
@@ -765,6 +772,7 @@ class _ChatPaneMixin:
         self.chat_emote_search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.chat_emote_search_entry.bind("<KeyRelease>", lambda _e: self._schedule_emote_picker_render())
         self.chat_emote_search_entry.bind("<Escape>", lambda _e: self._close_emote_picker())
+        self.chat_emote_search_entry.bind("<KeyPress>", self._note_user_activity, add="+")
 
         self.chat_emote_close_btn = ctk.CTkButton(
             self.chat_emote_picker_hdr,
@@ -1392,9 +1400,12 @@ class _ChatPaneMixin:
         if was_at_bottom:
             self.chat_text.see("end")
             self.new_msgs_btn.place_forget()
-        else:
-            self.new_msgs_btn.place(relx=0.5, rely=1.0, y=-12, anchor="s")
-            self.new_msgs_btn.lift()
+        elif not self._is_idle_immersive():
+            self._place_new_msgs_btn()
+
+    def _place_new_msgs_btn(self) -> None:
+        self.new_msgs_btn.place(relx=0.5, rely=1.0, y=-12, anchor="s")
+        self.new_msgs_btn.lift()
 
     def _handle_chat_delete(self, target_id: str) -> None:
         if not self.winfo_exists() or not target_id:
@@ -1463,6 +1474,8 @@ class _ChatPaneMixin:
         if ev_type == "poll_update":
             poll = event.get("poll")
             if isinstance(poll, ChatPoll) and poll.poll_id not in self._dismissed_poll_ids:
+                if self._active_poll is None or self._active_poll.poll_id != poll.poll_id:
+                    self._hold_chat_cards()
                 self._active_poll = poll
                 self._render_chat_overlays()
                 self._sync_poll_countdown_timer()
@@ -1475,6 +1488,8 @@ class _ChatPaneMixin:
         elif ev_type == "pinned_update":
             notice = event.get("notice")
             if isinstance(notice, ChatNotice) and notice.notice_id not in self._dismissed_pinned_ids:
+                if self._active_pinned is None or self._active_pinned.notice_id != notice.notice_id:
+                    self._hold_chat_cards()
                 self._active_pinned = notice
                 self._render_chat_overlays()
         elif ev_type == "pinned_delete":
@@ -1487,6 +1502,7 @@ class _ChatPaneMixin:
             if isinstance(notice, ChatNotice) and notice.notice_id not in self._dismissed_announcement_ids:
                 if any(a.notice_id == notice.notice_id for a in self._active_announcements):
                     return
+                self._hold_chat_cards()
                 self._active_announcements.append(notice)
                 if len(self._active_announcements) > self.MAX_CHAT_ANNOUNCEMENTS:
                     self._active_announcements = self._active_announcements[-self.MAX_CHAT_ANNOUNCEMENTS :]
@@ -1757,13 +1773,16 @@ class _ChatPaneMixin:
         pinned = self._active_pinned
         anns = list(self._active_announcements)
         if poll is None and pinned is None and not anns:
+            self._chat_cards_idle_hidden = False
+            self.chat_panel.grid_rowconfigure(1, minsize=0)
             self.chat_overlay_stack.grid_remove()
             return
 
         p = self.theme_manager.current
         colors = _overlay_card_colors(p)
         self.chat_overlay_stack.configure(fg_color=p.chat_bg)
-        self.chat_overlay_stack.grid(row=1, column=0, sticky="ew", padx=(1, 0))
+        if not self._chat_cards_idle_hidden:
+            self.chat_overlay_stack.grid(row=1, column=0, sticky="ew", padx=(1, 0))
 
         # 1) Aktif veya yeni bitmiş anket kartı (yüzen yuvarlatılmış kart)
         if poll is not None:
@@ -2053,7 +2072,7 @@ class _ChatPaneMixin:
         if hasattr(self, "chat_channel_hdr") and self.chat_channel_hdr.winfo_exists():
             self.chat_channel_hdr.configure(fg_color=palette.surface)
             self.chat_hdr_title_lbl.configure(text_color=palette.text_primary)
-            self.chat_hdr_border.configure(fg_color=palette.border)
+            self.chat_hdr_border.configure(fg_color=palette.divider)
         if hasattr(self, "chat_overlay_stack") and self.chat_overlay_stack.winfo_exists():
             self.chat_overlay_stack.configure(fg_color=palette.chat_bg)
             self._render_chat_overlays()
@@ -2124,6 +2143,8 @@ class _ChatPaneMixin:
         ch = self._chat_target_channel
         if not self._is_chat_input_enabled() or bool(getattr(self, "_is_vod_playing", False)) or ch is None:
             self._close_emote_picker()
+            self._chat_input_idle_hidden = False
+            self.chat_panel.grid_rowconfigure(3, minsize=0)
             self.chat_input_bar.grid_remove()
             return
 
@@ -2156,7 +2177,8 @@ class _ChatPaneMixin:
             self.chat_composer_wrap.pack_forget()
             self.chat_session_prompt.pack(fill="x", padx=8, pady=8)
 
-        self.chat_input_bar.grid(row=3, column=0, sticky="ew", padx=(1, 0))
+        if not self._chat_input_idle_hidden:
+            self.chat_input_bar.grid(row=3, column=0, sticky="ew", padx=(1, 0))
         if hasattr(self, "chat_left_border") and self.chat_left_border.winfo_exists():
             self.chat_left_border.lift()
 
@@ -2166,7 +2188,7 @@ class _ChatPaneMixin:
             return
         colors = _overlay_card_colors(palette)
         self.chat_input_bar.configure(fg_color=palette.chat_bg)
-        self.chat_input_border.configure(fg_color=palette.border)
+        self.chat_input_border.configure(fg_color=palette.divider)
         if hasattr(self, "chat_recent_emotes_row") and self.chat_recent_emotes_row.winfo_exists():
             self.chat_recent_emotes_row.configure(fg_color="transparent")
         self.chat_composer_wrap.configure(

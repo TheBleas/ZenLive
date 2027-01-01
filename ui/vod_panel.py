@@ -737,7 +737,7 @@ class ChannelVodPanel(ctk.CTkFrame):
     def apply_theme(self, palette: ThemePalette) -> None:
         self.configure(fg_color=palette.bg)
         self.header.configure(fg_color=palette.surface)
-        self.hdr_border.configure(fg_color=palette.border)
+        self.hdr_border.configure(fg_color=palette.divider)
         self.ch_name_lbl.configure(text_color=palette.text_primary)
         self.ch_sub_lbl.configure(text_color=palette.text_secondary)
 

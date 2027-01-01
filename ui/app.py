@@ -61,6 +61,7 @@ from ui.widgets import (
     ellipsize,
     install_text_context_menu,
     send_windows_desktop_notification,
+    sync_tk_backgrounds,
 )
 
 __all__ = ["ZenLiveApp"]
@@ -462,6 +463,8 @@ class ZenLiveApp(ctk.CTk):
         self.configure(fg_color=palette.bg)
         self.view_container.configure(fg_color=palette.bg)
         self.theme_manager.apply_win11_titlebar(self)
+        # Diğer ekranlar da yeni renklerini aldıktan sonra çalışsın
+        self.after_idle(lambda: None if self._closing else sync_tk_backgrounds(self))
 
     # ------------------------------------------------------------------
     # Doğrudan Başlangıç & Tercih Yönetimi
@@ -726,6 +729,8 @@ class ZenLiveApp(ctk.CTk):
         else:
             self._persist_window_geometry()
             self._app_fs.enter(self)
+        if getattr(pv, "_theater_mode", False):
+            pv._apply_pane_visibility()
 
     def set_chrome_visible(self, topbar_visible: bool) -> None:
         self._topbar_visible = bool(topbar_visible)

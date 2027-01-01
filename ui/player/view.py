@@ -51,6 +51,7 @@ from ui.widgets import (
     apply_hover_scale,
     attach_glow_hover,
     format_duration,
+    sync_tk_backgrounds,
 )
 
 if TYPE_CHECKING:
@@ -838,6 +839,8 @@ class PlayerView(
 
     def _show_overlay(self, title: str, desc: str, show_retry: bool) -> None:
         self._state_overlay_visible = True
+        self._set_state_card_visible(True)
+        self._state_card_since = time.monotonic()
         self._cancel_video_pointer_gesture(restore_speed=True, immediate_hide=True)
         self.overlay_title_lbl.configure(text=title)
         self.overlay_desc_lbl.configure(text=desc)
@@ -1129,7 +1132,7 @@ class PlayerView(
 
         self.left_sidebar.configure(fg_color=palette.sidebar)
         self.sb_channel_list.apply_theme(palette)
-        self.sb_right_border.configure(fg_color=palette.border)
+        self.sb_right_border.configure(fg_color=palette.divider)
         self.sb_plat_title.configure(text_color=palette.text_primary)
         self._apply_add_btn_visual(1.0 if self._add_btn_hovered else (0.7 if self._add_drawer_open else 0.0))
         self._style_add_drawer(palette)
@@ -1139,7 +1142,7 @@ class PlayerView(
 
         self.center_stage.configure(fg_color="#000000")
         self.stream_tab_bar.configure(fg_color=palette.topbar)
-        self.stream_tab_border.configure(fg_color=palette.border)
+        self.stream_tab_border.configure(fg_color=palette.divider)
         self._render_stream_tabs()
         self.video_holder.configure(bg="#000000")
         self.video_surface.configure(bg="#000000")
@@ -1200,7 +1203,7 @@ class PlayerView(
             self.configure(border_color=palette.border_focus)
 
         self.chat_panel.configure(fg_color=palette.chat_bg)
-        self.chat_left_border.configure(fg_color=palette.border)
+        self.chat_left_border.configure(fg_color=palette.divider)
         self.chat_body.configure(fg_color=palette.chat_bg)
         self.new_msgs_btn.configure(
             fg_color=palette.accent,
@@ -1210,6 +1213,7 @@ class PlayerView(
         self._configure_chat_tags(palette)
         self._apply_chat_overlay_theme(palette)
         self._apply_chat_composer_theme(palette)
+        sync_tk_backgrounds(self)
 
         if self.player is not None and self.app.current_prefs is not None:
             try:
