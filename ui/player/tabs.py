@@ -89,6 +89,9 @@ class _StreamTab:
     dvr_mode: bool = False
     dvr_probe_seq: int = 0
     dvr_probing: bool = False
+    dvr_probe_tries: int = 0
+    dvr_probe_at: float = 0.0
+    dvr_open_failures: int = 0
     dvr_transitioning: bool = False
     dvr_target_pos: float = 0.0
     dvr_resolved_url: str = ""

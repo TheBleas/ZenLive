@@ -1009,3 +1009,76 @@ def test_live_dvr_prefetch_is_shared_with_the_first_drag() -> None:
     assert len(calls) == 1
     assert tab.dvr_mode is True
     assert player.play_calls[-1]["start_pos"] == pytest.approx(1200.0, abs=0.5)
+
+
+def _missing_recording_harness(answers: list[bool]) -> tuple[_DvrHarness, _StreamTab, list[str]]:
+    """Kaydı ilk sorgularda bulunamayan, ``answers`` sırasıyla yanıt veren bir canlı sekme kurar."""
+    h, tab, _player, _ = _make_dvr_harness()
+    asked: list[str] = []
+
+    def _info(slug: str) -> LiveDvrInfo:
+        found = answers[min(len(asked), len(answers) - 1)]
+        asked.append(slug)
+        return LiveDvrInfo(
+            available=found, platform="kick", channel_slug=slug, started_at_epoch=time.time() - 3600.0
+        )
+
+    h.provider.get_live_dvr_info = _info
+    tab.started = True
+    tab.dvr_info = None
+    h.timers.clear()
+    return h, tab, asked
+
+
+def test_missing_recording_is_asked_again_until_it_appears() -> None:
+    h, tab, asked = _missing_recording_harness([False, False, True])
+    h._probe_tab_live_dvr_async(tab)
+    assert not h._has_live_dvr_timeline(tab)
+    delays: list[int] = []
+    while h.timers:
+        delay, again = h.timers.pop(0)
+        delays.append(delay)
+        again()
+    assert delays == [15000, 30000]
+    assert len(asked) == 3
+    assert h._has_live_dvr_timeline(tab), "kayıt sonradan açılınca zaman çizelgesi yayının tamamını kapsamalı"
+
+
+def test_recording_retry_stops_for_closed_or_restarted_tab() -> None:
+    h, tab, asked = _missing_recording_harness([False])
+    h._probe_tab_live_dvr_async(tab)
+    stale = h.timers.pop(0)[1]
+    h._probe_tab_live_dvr_async(tab)
+    stale()
+    assert len(asked) == 2, "yeni sorgu başlayınca eski zamanlayıcı yok sayılmalı"
+    h._stream_tabs.remove(tab)
+    h.timers.pop(0)[1]()
+    assert len(asked) == 2
+
+
+def test_seeking_back_without_recording_asks_right_away_but_not_repeatedly() -> None:
+    h, tab, asked = _missing_recording_harness([False, True])
+    h._probe_tab_live_dvr_async(tab)
+    h._seek_live_timeline_relative(-10.0)
+    assert len(asked) == 1, "az önce sorulduysa yineleme"
+    tab.dvr_probe_at -= 10.0
+    h._seek_live_timeline_relative(10.0)
+    assert len(asked) == 1
+    h._seek_live_timeline_relative(-10.0)
+    assert len(asked) == 2
+    assert h._has_live_dvr_timeline(tab)
+
+
+def test_recording_that_never_opens_is_not_retried_forever() -> None:
+    h, tab, _player, _ = _make_dvr_harness(dvr_ok=False)
+    tab.started = True
+    h.provider.get_live_dvr_info = lambda slug: LiveDvrInfo(
+        available=True, platform="kick", channel_slug=slug, started_at_epoch=time.time() - 3600.0
+    )
+    for _ in range(h._DVR_MAX_OPEN_FAILURES):
+        h.timers.clear()
+        h._enter_live_dvr_mode(tab, 100.0)
+        for _delay, again in list(h.timers):
+            again()
+    assert tab.dvr_open_failures == h._DVR_MAX_OPEN_FAILURES
+    assert tab.dvr_info is not None and tab.dvr_info.available is False

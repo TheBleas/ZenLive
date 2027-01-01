@@ -44,6 +44,10 @@ class _LiveDvrMixin:
     _SEEK_HOLD_SEC: float = 1.6
     # Kayda geçince canlı akış bu süre açık kalır; CANLI düğmesi yeniden bağlanmayı beklemez
     _LIVE_WARM_SEC: float = 120.0
+    # Platform, kaydı yayın başladıktan birkaç dakika sonra açabilir; bulunana kadar bu aralıklarla sorulur
+    _DVR_REPROBE_SEC: tuple[float, ...] = (15.0, 30.0, 60.0, 60.0, 120.0, 300.0)
+    _DVR_PROBE_MIN_GAP_SEC: float = 5.0
+    _DVR_MAX_OPEN_FAILURES: int = 3
 
     def _get_active_live_tab(self) -> Any:
         if not self._active_tab_id:
@@ -85,7 +89,8 @@ class _LiveDvrMixin:
             return False
         return self._get_tab_live_elapsed(tab, state) > 15.0
 
-    def _probe_tab_live_dvr_async(self, tab: Any) -> None:
+    def _probe_tab_live_dvr_async(self, tab: Any, *, is_retry: bool = False) -> None:
+        """Yayının platformdaki kaydını sorar; kayıt henüz yoksa sorguyu aralıklarla yineler."""
         if tab is None or getattr(tab, "is_vod", False) or getattr(tab, "channel", None) is None:
             return
         provider = self.app.registry.get(tab.platform)
@@ -95,6 +100,10 @@ class _LiveDvrMixin:
         seq = int(getattr(tab, "dvr_probe_seq", 0)) + 1
         tab.dvr_probe_seq = seq
         tab.dvr_probing = True
+        tab.dvr_probe_at = time.monotonic()
+        if not is_retry:
+            tab.dvr_probe_tries = 0
+            tab.dvr_open_failures = 0
         tab_id = tab.tab_id
         platform = tab.platform
         slug = tab.channel.channel_slug
@@ -126,6 +135,8 @@ class _LiveDvrMixin:
                     return
                 target.dvr_probing = False
                 target.dvr_info = info
+                if not info.available:
+                    self._schedule_dvr_reprobe(target)
                 if target.tab_id == self._active_tab_id:
                     self._player_ui_cache.pop("seek_bounds", None)
                     self._player_ui_cache.pop("time", None)
@@ -134,6 +145,41 @@ class _LiveDvrMixin:
             self.app.call_ui(_apply)
 
         self.app.run_bg(_worker, name=f"ZenDvrProbe-{slug[:12]}")
+
+    def _schedule_dvr_reprobe(self, tab: Any) -> None:
+        """Bulunamayan kaydı giderek seyrekleşen aralıklarla yeniden sorar."""
+        if tab.dvr_open_failures >= self._DVR_MAX_OPEN_FAILURES:
+            return
+        delay = self._DVR_REPROBE_SEC[min(tab.dvr_probe_tries, len(self._DVR_REPROBE_SEC) - 1)]
+        tab.dvr_probe_tries += 1
+        seq = tab.dvr_probe_seq
+
+        def _again() -> None:
+            if tab.dvr_probe_seq == seq:
+                self._reprobe_missing_dvr(tab)
+
+        self.after(int(delay * 1000), _again)
+
+    def _reprobe_missing_dvr(self, tab: Any) -> None:
+        info = tab.dvr_info
+        if (
+            tab not in self._stream_tabs
+            or tab.is_vod
+            or not tab.started
+            or tab.dvr_mode
+            or tab.dvr_probing
+            or info is None
+            or info.available
+        ):
+            return
+        self._probe_tab_live_dvr_async(tab, is_retry=True)
+
+    def _request_dvr_probe_for_seek(self, tab: Any) -> None:
+        """Kullanıcı kayıt yokken geri sarınca sıradaki denemeyi beklemeden kaydı yeniden sorar."""
+        recent = time.monotonic() - tab.dvr_probe_at < self._DVR_PROBE_MIN_GAP_SEC
+        if recent or tab.dvr_open_failures >= self._DVR_MAX_OPEN_FAILURES:
+            return
+        self._reprobe_missing_dvr(tab)
 
     def _stop_orphan_dvr_proxy(self, platform: str, dvr_url: str, *, sync: bool = False) -> None:
         if not dvr_url:
@@ -468,6 +514,8 @@ class _LiveDvrMixin:
             if dvr_info is not None:
                 dvr_info.available = False
                 dvr_info.reason = result.error or dvr_info.reason
+                tab.dvr_open_failures += 1
+                self._schedule_dvr_reprobe(tab)
             self._fallback_to_local_buffer_start(
                 tab,
                 result.error or t("error.dvr_local_fallback"),
@@ -504,6 +552,7 @@ class _LiveDvrMixin:
         tab.dvr_resolved_ref = ref
         tab.dvr_raw_url = raw_url
         tab.dvr_resolved_quality = quality_spec
+        tab.dvr_open_failures = 0
         tab.dvr_mode = True
         tab.dvr_entered_at = time.monotonic()
         tab.dvr_last_pos = final_target
@@ -668,6 +717,7 @@ class _LiveDvrMixin:
         in_dvr = bool(getattr(tab, "dvr_mode", False))
         if not in_dvr and not self._has_live_dvr_timeline(tab, state):
             self.player.seek_absolute(target)
+            self._request_dvr_probe_for_seek(tab)
             return
 
         live_elapsed = self._get_tab_live_elapsed(tab, state)
@@ -753,6 +803,8 @@ class _LiveDvrMixin:
 
         if not self._has_live_dvr_timeline(tab, state):
             self.player.seek_relative(delta)
+            if delta < 0.0:
+                self._request_dvr_probe_for_seek(tab)
             return
 
         fresh_fn = getattr(self.player, "get_fresh_seekable_range", None)

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v1.0.6] - 2027-01-01
+
+### Fixed
+
+- A channel opened within the first minutes of a stream could only be rewound about two minutes, because its recording was looked up once, before the platform had it ready. ZenLive now keeps checking, and the seek bar covers the whole stream once the recording appears.
+
 ## [v1.0.5] - 2027-01-01
 
 ### Added
@@ -96,7 +102,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Windows DPAPI (`CryptProtectData`) encryption for locally stored tokens and cookies in SQLite, plus five themes and ten interface languages.
 - Windows installer (`ZenLive_Setup.exe`) bundling portable `Streamlink` and `libmpv-2.dll`, SHA-256 verification (`SHA256SUMS.txt`), and GitHub Actions CI.
 
-[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.5...main
+[Unreleased]: https://github.com/TheBleas/ZenLive/compare/v1.0.6...main
+[v1.0.6]: https://github.com/TheBleas/ZenLive/compare/v1.0.5...v1.0.6
 [v1.0.5]: https://github.com/TheBleas/ZenLive/compare/v1.0.4...v1.0.5
 [v1.0.4]: https://github.com/TheBleas/ZenLive/compare/v1.0.3...v1.0.4
 [v1.0.3]: https://github.com/TheBleas/ZenLive/compare/v1.0.2...v1.0.3
